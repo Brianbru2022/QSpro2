@@ -1,0 +1,7 @@
+{
+  "provider": "gemini",
+  "apiKey": "",
+  "defaultModel": "gemini-3-flash-preview",
+  "analysisModel": "gemini-3-flash-preview",
+  "hierarchyModel": "gemini-3-pro-preview"
+}

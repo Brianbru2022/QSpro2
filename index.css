@@ -1,0 +1,282 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  /* Spacing scale: 8px base (Tailwind 2=8px, 4=16px, 6=24px, 8=32px) used for rail, top bar, and content padding. */
+  html {
+    color-scheme: light;
+  }
+  html.dark {
+    color-scheme: dark;
+  }
+  body {
+    @apply font-sans antialiased bg-surface-50 text-slate-800;
+    background-image:
+      radial-gradient(circle at top left, rgb(148 163 184 / 0.18), transparent 26%),
+      radial-gradient(circle at top right, rgb(203 213 225 / 0.2), transparent 22%),
+      linear-gradient(180deg, #fcfcfb 0%, #f6f7f7 44%, #eff2f4 100%);
+    min-height: 100vh;
+    text-rendering: optimizeLegibility;
+  }
+  html.dark body {
+    @apply bg-surface-950 text-slate-100;
+    background-image:
+      radial-gradient(circle at top left, rgb(71 100 118 / 0.18), transparent 24%),
+      radial-gradient(circle at top right, rgb(51 65 85 / 0.14), transparent 22%),
+      linear-gradient(180deg, #10171d 0%, #0f161b 42%, #0c1217 100%);
+  }
+
+  ::selection {
+    background: rgb(71 100 118 / 0.18);
+    color: inherit;
+  }
+
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type="number"] {
+    -moz-appearance: textfield;
+  }
+
+  :focus {
+    outline: none;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-primary-500;
+  }
+  html.dark :focus-visible {
+    @apply outline-primary-400;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(148 163 184 / 0.55) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: linear-gradient(180deg, rgb(148 163 184 / 0.8), rgb(100 116 139 / 0.72));
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+
+  html.dark *::-webkit-scrollbar-thumb {
+    background: linear-gradient(180deg, rgb(71 85 105 / 0.88), rgb(51 65 85 / 0.84));
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+}
+
+@layer utilities {
+  .progress-indeterminate {
+    animation: progress 1.5s ease-in-out infinite;
+  }
+}
+
+@layer components {
+  .workspace-shell {
+    @apply rounded-app-xl border shadow-card backdrop-blur-sm;
+    border-color: rgb(226 232 240 / 0.8);
+    background-color: rgb(255 255 255 / 0.94);
+  }
+
+  .workspace-sidebar {
+    @apply rounded-app-lg border shadow-card;
+    border-color: rgb(226 232 240 / 0.8);
+    background-color: rgb(255 255 255 / 0.92);
+  }
+
+  .workspace-toolbar {
+    @apply rounded-app border p-2 shadow-sm;
+    border-color: rgb(226 232 240 / 0.8);
+    background-color: rgb(255 255 255 / 0.9);
+  }
+
+  .workspace-input {
+    @apply w-full rounded-app-sm border border-slate-200 bg-surface px-4 py-3 text-sm font-medium text-slate-700 outline-none transition focus:border-primary-400 dark:border-slate-600 dark:bg-surface-800 dark:text-slate-200;
+  }
+
+  .workspace-chip {
+    @apply inline-flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.24em] text-slate-500 dark:border-slate-700 dark:bg-surface-800 dark:text-slate-400;
+  }
+
+  .workspace-empty {
+    @apply rounded-app-xl border border-dashed px-8 py-16 text-center shadow-sm;
+    border-color: rgb(203 213 225);
+    background-color: rgb(255 255 255 / 0.78);
+  }
+
+  .workspace-primary-btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-app-sm border px-4 py-2.5 text-sm font-medium shadow-app transition;
+    border-color: rgb(38 54 64 / 0.14);
+    background: linear-gradient(180deg, rgb(56 80 96) 0%, rgb(38 54 64) 100%);
+    color: white;
+  }
+
+  .workspace-primary-btn:hover {
+    background: linear-gradient(180deg, rgb(46 65 77) 0%, rgb(29 43 51) 100%);
+  }
+
+  .workspace-secondary-btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-app-sm border px-4 py-2.5 text-sm font-medium text-slate-700 transition dark:text-slate-200;
+    border-color: rgb(226 232 240 / 0.9);
+    background-color: rgb(255 255 255 / 0.92);
+  }
+
+  .workspace-secondary-btn:hover {
+    background-color: rgb(248 250 252 / 0.96);
+  }
+
+  .workspace-tertiary-btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-app-sm px-4 py-2.5 text-sm font-medium text-slate-500 transition dark:text-slate-300;
+    background-color: transparent;
+  }
+
+  .workspace-compact-btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-app-sm border px-3 py-2 text-xs font-semibold transition;
+    border-color: rgb(226 232 240 / 0.9);
+    background-color: rgb(255 255 255 / 0.92);
+    color: rgb(51 65 85);
+  }
+
+  .workspace-compact-btn:hover {
+    background-color: rgb(248 250 252 / 0.96);
+  }
+
+  .workspace-icon-btn {
+    @apply inline-flex items-center justify-center rounded-app-sm border p-2 text-slate-500 transition;
+    border-color: rgb(226 232 240 / 0.9);
+    background-color: rgb(255 255 255 / 0.92);
+  }
+
+  .workspace-icon-btn:hover {
+    color: rgb(30 41 59);
+    background-color: rgb(248 250 252 / 0.96);
+  }
+
+  .workspace-tertiary-btn:hover {
+    color: rgb(51 65 85);
+    background-color: rgb(241 245 249 / 0.82);
+  }
+
+  .workspace-tab-btn {
+    @apply inline-flex items-center justify-center rounded-full border px-3 py-2 text-xs font-semibold transition;
+    border-color: rgb(226 232 240 / 0.88);
+    background-color: rgb(248 250 252 / 0.94);
+    color: rgb(71 85 105);
+  }
+
+  .workspace-tab-btn:hover {
+    border-color: rgb(203 213 225);
+    color: rgb(30 41 59);
+  }
+
+  .workspace-tab-btn-active {
+    @apply inline-flex items-center justify-center rounded-full px-3 py-2 text-xs font-semibold shadow-app;
+    background: linear-gradient(180deg, rgb(48 67 80) 0%, rgb(31 45 54) 100%);
+    color: white;
+  }
+
+  html.dark .workspace-shell,
+  html.dark .workspace-sidebar {
+    border-color: rgb(51 65 85);
+    background-color: rgb(18 27 34 / 0.95);
+  }
+
+  html.dark .workspace-toolbar {
+    border-color: rgb(51 65 85);
+    background-color: rgb(18 27 34 / 0.9);
+  }
+
+  html.dark .workspace-empty {
+    border-color: rgb(51 65 85);
+    background-color: rgb(18 27 34 / 0.78);
+  }
+
+  html.dark .workspace-primary-btn {
+    border-color: rgb(148 163 184 / 0.14);
+    background: linear-gradient(180deg, rgb(226 232 240) 0%, rgb(203 213 225) 100%);
+    color: rgb(15 23 42);
+  }
+
+  html.dark .workspace-primary-btn:hover {
+    background: linear-gradient(180deg, rgb(241 245 249) 0%, rgb(226 232 240) 100%);
+  }
+
+  html.dark .workspace-secondary-btn {
+    border-color: rgb(51 65 85);
+    background-color: rgb(18 27 34 / 0.92);
+  }
+
+  html.dark .workspace-secondary-btn:hover {
+    background-color: rgb(23 34 43 / 0.96);
+  }
+
+  html.dark .workspace-tertiary-btn:hover {
+    color: rgb(226 232 240);
+    background-color: rgb(23 34 43 / 0.92);
+  }
+
+  html.dark .workspace-compact-btn {
+    border-color: rgb(51 65 85);
+    background-color: rgb(18 27 34 / 0.92);
+    color: rgb(226 232 240);
+  }
+
+  html.dark .workspace-compact-btn:hover {
+    background-color: rgb(23 34 43 / 0.96);
+  }
+
+  html.dark .workspace-icon-btn {
+    border-color: rgb(51 65 85);
+    background-color: rgb(18 27 34 / 0.92);
+    color: rgb(148 163 184);
+  }
+
+  html.dark .workspace-icon-btn:hover {
+    background-color: rgb(23 34 43 / 0.96);
+    color: rgb(226 232 240);
+  }
+
+  html.dark .workspace-tab-btn {
+    border-color: rgb(51 65 85);
+    background-color: rgb(18 27 34 / 0.92);
+    color: rgb(148 163 184);
+  }
+
+  html.dark .workspace-tab-btn:hover {
+    border-color: rgb(71 85 105);
+    color: rgb(226 232 240);
+  }
+
+  html.dark .workspace-tab-btn-active {
+    background: linear-gradient(180deg, rgb(226 232 240) 0%, rgb(203 213 225) 100%);
+    color: rgb(15 23 42);
+  }
+}
+
+@keyframes progress {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(400%); }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+}
