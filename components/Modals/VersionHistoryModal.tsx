@@ -1,6 +1,9 @@
 import React from 'react';
 import { Clock, History, RotateCcw, Save, Sparkles, X } from 'lucide-react';
 import type { Project } from '../../types';
+import { useHelpContext } from '../../hooks/useHelpContext';
+import { useAppContextOptional } from '../../contexts/AppContext';
+import { HelpButton } from '../Help/HelpButton';
 
 interface VersionHistoryModalProps {
   isOpen: boolean;
@@ -11,6 +14,87 @@ interface VersionHistoryModalProps {
 }
 
 const VERSIONS = [
+  {
+    version: '0.1.6',
+    date: '2026-04-07',
+    label: 'Pre-Beta',
+    notes: [
+      'Project settings are now condensed into tighter tabs so workspace options, bill styling, project rules, and recovery controls are easier to reach without long scrolling.',
+      'Bill styling now supports real per-line controls for general headings, major headings, sub headings, comments, provisional sums, and PC sums.',
+      'Users can now set font family, text size, font colour, background colour, bold, underline, italic, and uppercase options for each bill line family.',
+      'The live bill workspace now applies those custom line styles directly, while still preserving stronger highlights for active and selected rows.',
+      'Older heading and comment display presets are now folded into the new bill style system so existing projects keep sensible defaults.',
+    ],
+  },
+  {
+    version: '0.1.5',
+    date: '2026-04-07',
+    label: 'Pre-Beta',
+    notes: [
+      'Bill row dragging now tracks the row under the pointer while you drag, with visible source-row tinting and before-or-after drop indicators.',
+      'The help system now opens as a compact dialog and separates How do I, screen guide, and walkthrough modes for clearer task-based guidance.',
+      'Walkthrough launches now close the main help dialog first and use stronger anchors around bill controls like add, trade allocation, quick jump, and zoom.',
+      'Popup and side-panel help contexts were expanded so guidance follows the active screen or dialog more closely.',
+      'Branding was simplified so the left rail is navigation-only and the title bar uses a lighter Desktop-plus-glyph treatment.',
+      'The old standalone QS Pro rail tile and larger title-bar text stack were removed to give the shell a cleaner, less crowded look.',
+    ],
+  },
+  {
+    version: '0.1.4',
+    date: '2026-04-06',
+    label: 'Pre-Beta',
+    notes: [
+      'Bill line actions now collapse into a compact overflow menu for priced items, headings, comments, provisional sums, and PC sums.',
+      'Quick add now supports quantity, unit, rate, explicit insertion targets, and a restore of numeric sequence creation directly inside the modal.',
+      'Selected bill lines can now be imported from other bills into a chosen bill, section, or page location without moving the source content.',
+      'Unit values are normalized to lowercase across the live workspace, editors, and exports for more consistent schedules.',
+      'Breakdown-style Excel exports now include page totals as well as section totals and bill totals.',
+      'Line movement continues to reindex bill references after each move so numbering follows the visible order.',
+      'Editor and inspector text-entry surfaces were tightened so standard typing and multiline description editing stay consistent.',
+    ],
+  },
+  {
+    version: '0.1.3',
+    date: '2026-03-27',
+    label: 'Pre-Beta',
+    notes: [
+      'Bill rows now expose edit and delete actions for headings, comments, and non-priced lines, not just priced items.',
+      'Inspector now identifies the selected line type clearly, including heading and comment rows.',
+      'Project settings now include manual display presets for heading lines and comment lines in the live bill workspace.',
+      'Project workbook export now opens with the summary sheet first, followed by one worksheet per bill.',
+      'Bill creation actions were consolidated with a unified top-toolbar add menu for bill, section, and page actions.',
+      'Bill quick add placement was tightened again around selected items, with explicit before or after placement against the checked line.',
+      'Bill row drag-and-drop was reinforced so line reordering behaves more reliably inside the current bill, section, or page list.',
+    ],
+  },
+  {
+    version: '0.1.2',
+    date: '2026-03-27',
+    label: 'Pre-Beta',
+    notes: [
+      'Quick add was rebuilt into a cleaner bill-entry modal with description, rate, trade, and location only, plus Save and add another for faster line entry.',
+      'Quick add location now supports exact insertion points, including before the first item, after the last item, and between existing bill lines.',
+      'When a single item is ticked before quick add, the modal now offers an explicit Before or After placement against that selected item.',
+      'Bill rows can now be dragged into a new order within the current bill, section, or page list using the row grip handle.',
+      'Dragged item moves now trigger bill reference reindexing so numbering updates to match the new order.',
+      'The bill top toolbar was condensed for smaller screens with icon popovers for quick jump and zoom controls, plus a live Bill > Section > Page location breadcrumb.',
+      'New item creation now returns to the controlled add-item modal instead of dropping users into the inspector for unsaved draft lines.',
+    ],
+  },
+  {
+    version: '0.1.1',
+    date: '2026-03-26',
+    label: 'Pre-Beta',
+    notes: [
+      'Bill workspace zoom was reworked so zooming out densifies the bill table inside a fixed frame instead of shrinking the whole workspace.',
+      'Focus mode now hides extra section and page guidance strips to maximise live bill space.',
+      'Added top-toolbar bulk trade assignment with Bill, Section, and Page tabs for applying trade packages across larger scopes.',
+      'Page-level trade assignment wording was clarified so it is obvious when a trade applies to every priced item on a page.',
+      'App preferences now include built-in spell check with UK English as the default language, wired into the main editing surfaces.',
+      'Add item dropdowns now reposition upward when space is tight, keeping menus on screen near the bottom of the workspace.',
+      'Top release badge is now clickable and opens version history directly.',
+    ],
+  },
   {
     version: '0.1.0',
     date: '2026-03-19',
@@ -81,13 +165,15 @@ export const VersionHistoryModal: React.FC<VersionHistoryModalProps> = ({
   onRestoreSnapshot,
   onClose,
 }) => {
+  const app = useAppContextOptional();
+  useHelpContext('VERSION_HISTORY', isOpen);
   if (!isOpen) return null;
 
   const snapshots = currentProject?.snapshots || [];
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-md dark:bg-black/60">
-      <div className="workspace-shell flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden">
+      <div data-help-id="help-version-history" className="workspace-shell flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden">
         <div className="border-b border-slate-200/80 bg-white/92 px-6 py-5 dark:border-slate-700/80 dark:bg-surface-900/95">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
@@ -100,10 +186,13 @@ export const VersionHistoryModal: React.FC<VersionHistoryModalProps> = ({
                 Create manual restore points for the active project, or review release notes across the app.
               </p>
             </div>
-            <button onClick={onClose} className="workspace-secondary-btn px-3 py-2 text-xs" aria-label="Close version history">
-              <X className="h-4 w-4" />
-              Close
-            </button>
+            <div className="flex items-center gap-2">
+              <HelpButton compact onClick={() => app?.openHelp('VERSION_HISTORY')} />
+              <button onClick={onClose} className="workspace-secondary-btn px-3 py-2 text-xs" aria-label="Close version history">
+                <X className="h-4 w-4" />
+                Close
+              </button>
+            </div>
           </div>
         </div>
 

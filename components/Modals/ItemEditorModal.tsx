@@ -1,7 +1,9 @@
 
-import React, { useState, useEffect } from 'react';
-import { X, Wand2, Loader2, Sparkles, ListPlus, Trash2, MinusCircle, PlusCircle, Lightbulb, Search, ShoppingBag, Check, Filter, Paperclip, Ruler, ChevronLeft, ChevronRight } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import { X, Wand2, Loader2, Sparkles, ListPlus, Trash2, MinusCircle, PlusCircle, Lightbulb, Search, ShoppingBag, Check, Filter, Paperclip, Ruler, ChevronLeft, ChevronRight, ChevronDown } from 'lucide-react';
 import { formatCurrency } from '../../utils/formatting';
+import { normalizeUnit } from '../../utils/formatting';
 import { UnitType, DimensionRow, ProductSuggestion, EditorConfig, EditFormState, AISuggestion, BoQItem } from '../../types';
 import { calculateItemQuantity, safeMul } from '../../utils/calculations';
 import { parseSmartDimensions } from '../../utils/smartParser';
@@ -12,6 +14,12 @@ import { useConfirm } from '../../contexts/ConfirmContext';
 import { useModalFocus } from '../../hooks/useModalFocus';
 import type { TradePackage } from '../../types';
 import { feedbackError, feedbackSuccess } from '../../utils/feedback';
+import { looksLikeRichText, stripRichText } from '../../utils/richText';
+import { useSpellcheckPreference } from '../../hooks/useSpellcheckPreference';
+import { itemTypeOptions } from '../UI/ItemTypeDropdown';
+import { useHelpContext } from '../../hooks/useHelpContext';
+import { useAppContextOptional } from '../../contexts/AppContext';
+import { HelpButton } from '../Help/HelpButton';
 
 export interface ItemEditorModalProps {
   config: EditorConfig;
@@ -21,7 +29,8 @@ export interface ItemEditorModalProps {
   formData: EditFormState;
   setFormData: React.Dispatch<React.SetStateAction<EditFormState>>;
   onSave: () => void;
-  onSaveMultiple?: (items: BoQItem[]) => void;
+  onSaveAndAddAnother?: () => void;
+  onSaveMultiple?: (items: BoQItem[], continueAdding?: boolean) => void;
   onClose: () => void;
   onAiFetch: () => void;
   isAiLoading: boolean;
@@ -33,11 +42,22 @@ export interface ItemEditorModalProps {
   canGoPrevious?: boolean;
   canGoNext?: boolean;
   itemPositionLabel?: string;
+  quickAddTargets?: Array<{ value: string; label: string; sectionId: string; pageId?: string | null }>;
+  quickAddTargetValue?: string;
+  onQuickAddTargetChange?: (value: string) => void;
+  quickAddAnchorLabel?: string;
+  quickAddPlacement?: 'before' | 'after';
+  onQuickAddPlacementChange?: (placement: 'before' | 'after') => void;
 }
 
 type AiMeasureFile = { name: string; mimeType: string; data: string };
 
 const MAX_AI_MEASURE_FILE_SIZE_BYTES = 10 * 1024 * 1024;
+
+function buildAiScopeLabel(contextTitle?: string, contextDetail?: string) {
+  const parts = [contextTitle, contextDetail].filter(Boolean);
+  return parts.length > 0 ? parts.join(' • ') : 'Current bill context';
+}
 
 function readMeasureFileAsBase64(file: File, maxBytes: number): Promise<{ data: string; mimeType: string }> {
   return new Promise((resolve, reject) => {
@@ -64,9 +84,10 @@ function readMeasureFileAsBase64(file: File, maxBytes: number): Promise<{ data: 
   });
 }
 
-export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contextTitle, contextDetail, trades, formData, setFormData, onSave, onSaveMultiple, onClose, onAiFetch, isAiLoading, aiSuggestions, onSuggestionSelect, onIntervalExpand, onPreviousItem, onNextItem, canGoPrevious = false, canGoNext = false, itemPositionLabel }) => {
+export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contextTitle, contextDetail, trades, formData, setFormData, onSave, onSaveAndAddAnother, onSaveMultiple, onClose, onAiFetch, isAiLoading, aiSuggestions, onSuggestionSelect, onIntervalExpand, onPreviousItem, onNextItem, canGoPrevious = false, canGoNext = false, itemPositionLabel, quickAddTargets = [], quickAddTargetValue = '__bill__', onQuickAddTargetChange, quickAddAnchorLabel, quickAddPlacement = 'after', onQuickAddPlacementChange }) => {
   const { showToast } = useToast();
   const { askConfirm } = useConfirm();
+  const app = useAppContextOptional();
   const { contentRef, contentProps } = useModalFocus(true, onClose);
   const [activeTab, setActiveTab] = useState<'general' | 'dimensions' | 'market'>('general');
   const [isExpanding, setIsExpanding] = useState(false);
@@ -94,15 +115,41 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contex
   const [isRefining, setIsRefining] = useState(false);
   const [marketRequirements, setMarketRequirements] = useState("");
   const [aiRateRationale, setAiRateRationale] = useState('');
+  const { preference: spellcheckPreference } = useSpellcheckPreference();
+  const quickAddTypeButtonRef = useRef<HTMLButtonElement>(null);
+  const quickAddTypeMenuRef = useRef<HTMLDivElement>(null);
+  const [isQuickAddTypeMenuOpen, setIsQuickAddTypeMenuOpen] = useState(false);
+  const [quickAddTypeMenuPosition, setQuickAddTypeMenuPosition] = useState({ top: 0, left: 0 });
+  const [isQuickAddSequenceOpen, setIsQuickAddSequenceOpen] = useState(false);
+  const [sequenceStart, setSequenceStart] = useState(0);
+  const [sequenceEnd, setSequenceEnd] = useState(0);
+  const [sequenceStep, setSequenceStep] = useState(0.25);
 
   const isLibraryMode = !config.billId || !config.sectionId;
+  const isQuickAddMode = Boolean(config.billId && !config.libId && !config.item);
+  useHelpContext(isQuickAddMode ? 'QUICK_ADD' : 'ITEM_EDITOR');
   const isPriced = config.type === 'PRICED' || config.item?.type === 'PRICED' || formData.type === 'PRICED';
-  const hasNumbers = /\d/.test(formData.description);
+  const isQuickAddPricedType = ['PRICED', 'PROVISIONAL_SUM', 'PC_SUM'].includes(formData.type);
+  const activeQuickAddTypeOption = useMemo(
+    () => itemTypeOptions.find((option) => option.type === formData.type) || itemTypeOptions[4],
+    [formData.type]
+  );
+  const plainDescription = looksLikeRichText(formData.description)
+    ? stripRichText(formData.description)
+    : formData.description;
+  const hasNumbers = /\d/.test(plainDescription);
+  const activeTrade = trades.find((trade) => trade.id === formData.tradePackageId);
+  const aiScopeLabel = buildAiScopeLabel(contextTitle, contextDetail);
   const aiRateInputs = [
-    formData.description.trim() ? 'item description' : null,
+    plainDescription.trim() ? 'item description' : null,
     formData.unit ? `unit: ${formData.unit}` : null,
     marketRequirements.trim() ? 'user market requirements' : null,
   ].filter(Boolean) as string[];
+  const aiRefineUses = isLibraryMode
+    ? ['selected library item', 'current description draft']
+    : ['selected item', aiScopeLabel, 'current description draft'];
+  const aiRateUses = ['selected item', aiScopeLabel, 'description, unit, and quantity'];
+  const aiMeasureUses = ['selected item', aiScopeLabel, 'uploaded drawings and exact answers'];
   const aiMeasureBasis = [
     aiMeasureFiles.length > 0 ? `${aiMeasureFiles.length} drawing${aiMeasureFiles.length === 1 ? '' : 's'} attached` : null,
     aiMeasureHistory.filter((entry) => entry.startsWith('User answer:')).length > 0
@@ -135,14 +182,107 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contex
   }, [formData, onSave]);
 
   useEffect(() => {
-     if (!formData.description) return;
-     const result = parseSmartDimensions(formData.description);
+     if (!plainDescription) return;
+     const result = parseSmartDimensions(plainDescription);
      if (result.height || result.width || (result.suggestedUnit && result.suggestedUnit !== formData.unit)) {
         setSmartSuggestion(result);
      } else {
         setSmartSuggestion(null);
      }
-  }, [formData.description]);
+  }, [plainDescription]);
+
+  useEffect(() => {
+    if (!isQuickAddMode || !isQuickAddTypeMenuOpen || !quickAddTypeButtonRef.current) return;
+
+    const updatePosition = () => {
+      const rect = quickAddTypeButtonRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const viewportPadding = 12;
+      const menuWidth = Math.min(Math.max(rect.width, 320), window.innerWidth - viewportPadding * 2);
+      const estimatedMenuHeight = 320;
+      const spaceBelow = window.innerHeight - rect.bottom - viewportPadding;
+      const openUpward = spaceBelow < Math.min(estimatedMenuHeight, 280) && rect.top > spaceBelow;
+      const top = openUpward
+        ? Math.max(viewportPadding, rect.top - estimatedMenuHeight - 4)
+        : Math.min(rect.bottom + 4, Math.max(viewportPadding, window.innerHeight - estimatedMenuHeight - viewportPadding));
+      const left = Math.min(
+        Math.max(viewportPadding, rect.left),
+        window.innerWidth - menuWidth - viewportPadding
+      );
+      setQuickAddTypeMenuPosition({ top, left });
+    };
+
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [isQuickAddMode, isQuickAddTypeMenuOpen]);
+
+  useEffect(() => {
+    if (!isQuickAddTypeMenuOpen) return;
+
+    const focusTimer = window.setTimeout(() => {
+      const firstButton = quickAddTypeMenuRef.current?.querySelector<HTMLButtonElement>('button');
+      firstButton?.focus();
+    }, 0);
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setIsQuickAddTypeMenuOpen(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', handleKeyDown);
+      quickAddTypeButtonRef.current?.focus();
+    };
+  }, [isQuickAddTypeMenuOpen]);
+
+  useEffect(() => {
+    if (!isQuickAddSequenceOpen) return;
+    const match = plainDescription.match(/-?\d+(?:\.\d+)?/);
+    if (!match) return;
+    const value = Number(match[0]);
+    if (!Number.isFinite(value)) return;
+    setSequenceStart(value);
+    setSequenceEnd(value);
+  }, [isQuickAddSequenceOpen, plainDescription]);
+
+  useEffect(() => {
+     const handleArrowNavigate = (e: KeyboardEvent) => {
+       if (!onPreviousItem && !onNextItem) return;
+       const activeEl = document.activeElement as HTMLElement | null;
+       if (activeEl) {
+         const tagName = activeEl.tagName;
+         const isEditable =
+           activeEl.isContentEditable ||
+           tagName === 'INPUT' ||
+           tagName === 'TEXTAREA' ||
+           tagName === 'SELECT';
+         if (isEditable) return;
+       }
+
+       if (e.key === 'ArrowUp' && canGoPrevious && onPreviousItem) {
+         e.preventDefault();
+         onPreviousItem();
+       }
+
+       if (e.key === 'ArrowDown' && canGoNext && onNextItem) {
+         e.preventDefault();
+         onNextItem();
+       }
+     };
+     window.addEventListener('keydown', handleArrowNavigate);
+     return () => window.removeEventListener('keydown', handleArrowNavigate);
+  }, [canGoNext, canGoPrevious, onNextItem, onPreviousItem]);
 
   const applySmartSuggestion = () => {
      if (!smartSuggestion) return;
@@ -189,13 +329,13 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contex
   };
 
   const handleMarketResearch = async () => {
-     if (!formData.description) return;
+     if (!plainDescription) return;
      
      setMarketAnalysis("");
      setProductSuggestions([]);
 
      setIsAnalysisLoading(true);
-     getRealTimeProductAnalysis(formData.description, marketRequirements)
+     getRealTimeProductAnalysis(plainDescription, marketRequirements)
        .then((res) => {
          if ('error' in res) {
            showToast({ type: 'error', message: feedbackError('Market analysis', res.error, 'Please try the analysis again.') });
@@ -208,7 +348,7 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contex
        .finally(() => setIsAnalysisLoading(false));
 
      setIsProductsLoading(true);
-     suggestProducts(formData.description, marketRequirements)
+     suggestProducts(plainDescription, marketRequirements)
        .then((res) => {
          if ('error' in res) {
            showToast({ type: 'error', message: feedbackError('Product search', res.error, 'Please try the search again.') });
@@ -226,7 +366,7 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contex
       showToast({ type: 'info', message: 'Rate is locked against AI overwrite. Unlock it first to run AI rate.' });
       return;
     }
-    if (!formData.description.trim()) {
+    if (!plainDescription.trim()) {
       showToast({ type: 'info', message: 'Add the item description first so AI can estimate a rate.' });
       return;
     }
@@ -236,7 +376,7 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contex
     }
 
     setIsRateLoading(true);
-    const result = await getBoQRateEstimate(formData.description, formData.unit, marketRequirements);
+    const result = await getBoQRateEstimate(plainDescription, formData.unit, marketRequirements);
     setIsRateLoading(false);
 
     if ('error' in result) {
@@ -262,7 +402,7 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contex
      });
      if (!ok) return;
      setIsRefining(true);
-     const result = await refineDescriptionWithProduct(formData.description, prod);
+     const result = await refineDescriptionWithProduct(plainDescription, prod);
       if ('error' in result) {
         showToast({ type: 'error', message: feedbackError('Description refinement', result.error, 'Please try a different product suggestion.') });
         setIsRefining(false);
@@ -332,7 +472,7 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contex
       showToast({ type: 'info', message: 'Measurements are locked against AI overwrite. Unlock them first to continue.' });
       return;
     }
-    if (!formData.description.trim()) {
+    if (!plainDescription.trim()) {
       showToast({ type: 'info', message: 'Add the item description first so AI measure knows what to quantify.' });
       return;
     }
@@ -346,7 +486,7 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contex
     if (aiMeasureFiles.length > 0) newHistory.push(`[Context: User provided ${aiMeasureFiles.length} measurement drawing file(s)]`);
 
     const result = await captureBoQMeasurements([
-      { description: formData.description, unit: formData.unit, type: formData.type },
+      { description: plainDescription, unit: formData.unit, type: formData.type },
     ], newHistory, aiMeasureFiles);
 
     setIsAiMeasureLoading(false);
@@ -438,24 +578,349 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contex
     }));
   };
 
+  const applyQuickAddType = (nextType: EditFormState['type']) => {
+    const nextIsPriced = ['PRICED', 'PROVISIONAL_SUM', 'PC_SUM'].includes(nextType);
+    setFormData((prev) => ({
+      ...prev,
+      type: nextType,
+      unit: nextIsPriced ? normalizeUnit(prev.unit || UnitType.NR) : '',
+      quantity: nextIsPriced ? prev.quantity : 0,
+      rate: nextIsPriced ? prev.rate : 0,
+      tradePackageId: nextIsPriced ? prev.tradePackageId : '',
+      dimensionRows: nextIsPriced ? prev.dimensionRows : [],
+    }));
+    setIsQuickAddTypeMenuOpen(false);
+  };
+
+  const buildSequenceDescriptions = () => {
+    const source = plainDescription;
+    const match = source.match(/-?\d+(?:\.\d+)?/);
+    if (!match) return [];
+    if (sequenceStep <= 0 || sequenceEnd < sequenceStart) return [];
+
+    const decimals = Math.max(
+      (match[0].split('.')[1]?.length || 0),
+      (String(sequenceStart).split('.')[1]?.length || 0),
+      (String(sequenceEnd).split('.')[1]?.length || 0),
+      (String(sequenceStep).split('.')[1]?.length || 0),
+    );
+    const prefix = source.slice(0, match.index || 0);
+    const suffix = source.slice((match.index || 0) + match[0].length);
+    const items: string[] = [];
+    for (let value = sequenceStart; value <= sequenceEnd + sequenceStep / 1000; value += sequenceStep) {
+      items.push(`${prefix}${value.toFixed(decimals)}${suffix}`);
+      if (items.length >= 100) break;
+    }
+    return items;
+  };
+
+  const sequencePreview = useMemo(() => buildSequenceDescriptions(), [plainDescription, sequenceEnd, sequenceStart, sequenceStep]);
+
+  const handleQuickAddSequenceSave = (continueAdding = false) => {
+    if (!onSaveMultiple || !isQuickAddPricedType) return;
+    const descriptions = buildSequenceDescriptions();
+    if (descriptions.length === 0) {
+      showToast({ type: 'info', message: 'Add a numeric value in the description, then set a valid start, end, and interval.' });
+      return;
+    }
+    const nextItems = descriptions.map((description) => ({
+      id: generateId(),
+      type: formData.type,
+      reference: '',
+      description,
+      unit: normalizeUnit(formData.unit || UnitType.NR),
+      quantity: formData.quantity || 0,
+      rate: formData.rate || 0,
+      total: safeMul(formData.quantity || 0, formData.rate || 0),
+      tradePackageId: formData.tradePackageId || '',
+      dimensionRows: [],
+      aiLocks: { ...formData.aiLocks },
+    })) as BoQItem[];
+    onSaveMultiple(nextItems, continueAdding);
+  };
+
+  if (isQuickAddMode) {
+    return (
+      <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-4 dark:bg-black/70">
+        <div
+          ref={contentRef}
+          {...contentProps}
+          aria-labelledby="item-editor-title"
+          data-help-id="help-quick-add-main"
+          className="w-full max-w-xl rounded-app-lg border border-slate-300 bg-white shadow-[0_32px_80px_-24px_rgba(15,23,42,0.45)] dark:border-slate-700 dark:bg-surface-900"
+        >
+          <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-slate-700">
+            <div className="min-w-0">
+              <div className="workspace-chip">
+                <PlusCircle className="h-3 w-3" />
+                Quick add
+              </div>
+              <h2 id="item-editor-title" className="mt-3 text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+                Add new bill line
+              </h2>
+              {(contextTitle || contextDetail) && (
+                <div className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                  {contextDetail || contextTitle}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <HelpButton compact onClick={() => app?.openHelp('QUICK_ADD')} />
+              <button onClick={onClose} className="rounded-app-sm p-2 text-slate-500 transition-colors hover:bg-surface-muted dark:text-slate-400 dark:hover:bg-surface-800">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+          </div>
+          <div className="space-y-4 bg-slate-50 px-5 py-5 dark:bg-surface-950">
+            <label className="block text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">
+              Line type
+              <button
+                ref={quickAddTypeButtonRef}
+                type="button"
+                onClick={() => setIsQuickAddTypeMenuOpen((open) => !open)}
+                data-help-id="help-quick-add-type"
+                className="mt-2 flex w-full items-center justify-between rounded-app border border-slate-200 bg-white px-3 py-3 text-left outline-none transition hover:border-slate-300 hover:bg-slate-50 focus:border-primary-400 dark:border-slate-600 dark:bg-surface-900 dark:hover:border-slate-500 dark:hover:bg-surface-800"
+                aria-haspopup="menu"
+                aria-expanded={isQuickAddTypeMenuOpen}
+                aria-controls="quick-add-type-menu"
+              >
+                <span className="flex min-w-0 items-center gap-3">
+                  <activeQuickAddTypeOption.icon className={`h-4 w-4 shrink-0 ${activeQuickAddTypeOption.color}`} />
+                  <span className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
+                    {activeQuickAddTypeOption.label}
+                  </span>
+                </span>
+                <ChevronDown className="h-4 w-4 shrink-0 text-slate-400 dark:text-slate-500" />
+              </button>
+            </label>
+            {isQuickAddTypeMenuOpen && typeof document !== 'undefined' && createPortal(
+              <>
+                <div className="fixed inset-0 z-[109]" aria-hidden onClick={() => setIsQuickAddTypeMenuOpen(false)} />
+                <div
+                  id="quick-add-type-menu"
+                  ref={quickAddTypeMenuRef}
+                  role="menu"
+                  aria-label="Quick add line type"
+                  className="fixed z-[110] max-h-[20rem] overflow-y-auto rounded-app border border-slate-200 bg-surface py-2 shadow-app-lg dark:border-slate-700 dark:bg-surface-800"
+                  style={{ top: quickAddTypeMenuPosition.top, left: quickAddTypeMenuPosition.left, width: 320 }}
+                >
+                  {itemTypeOptions.map((option) => (
+                    <button
+                      key={option.type}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={formData.type === option.type}
+                      onClick={() => applyQuickAddType(option.type)}
+                      className="flex w-full items-center gap-3 rounded-app-sm px-3 py-2 text-left transition-colors hover:bg-surface-muted dark:hover:bg-surface-800"
+                    >
+                      <option.icon className={`h-4 w-4 shrink-0 ${option.color}`} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-xs font-medium text-slate-700 dark:text-slate-200">{option.label}</span>
+                      </span>
+                      {formData.type === option.type && <Check className="h-4 w-4 shrink-0 text-primary-600 dark:text-primary-400" />}
+                    </button>
+                  ))}
+                </div>
+              </>,
+              document.body
+            )}
+            <label className="block text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">
+              Description
+              <textarea
+                value={formData.description}
+                onChange={(event) => setFormData((prev) => ({ ...prev, description: event.target.value }))}
+                rows={4}
+                spellCheck={spellcheckPreference.enabled}
+                lang={spellcheckPreference.enabled ? spellcheckPreference.language : undefined}
+                className="mt-2 w-full rounded-app border border-slate-200 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-primary-400 dark:border-slate-600 dark:bg-surface-900 dark:text-slate-100"
+              />
+            </label>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <label className="block text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">
+                Quantity
+                <input
+                  type="number"
+                  min="0"
+                  step="0.001"
+                  value={isQuickAddPricedType ? formData.quantity : 0}
+                  onChange={(event) => setFormData((prev) => ({ ...prev, quantity: Number(event.target.value) || 0 }))}
+                  onFocus={(event) => event.target.select()}
+                  disabled={!isQuickAddPricedType}
+                  className="mt-2 w-full rounded-app border border-slate-200 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-primary-400 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:border-slate-600 dark:bg-surface-900 dark:text-slate-100 dark:disabled:bg-surface-800 dark:disabled:text-slate-500"
+                />
+              </label>
+              <label className="block text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">
+                Unit
+                <select
+                  value={isQuickAddPricedType ? normalizeUnit(formData.unit) : ''}
+                  onChange={(event) => setFormData((prev) => ({ ...prev, unit: normalizeUnit(event.target.value) }))}
+                  disabled={!isQuickAddPricedType}
+                  className="mt-2 w-full rounded-app border border-slate-200 bg-white px-3 py-3 text-sm font-medium text-slate-900 outline-none focus:border-primary-400 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:border-slate-600 dark:bg-surface-900 dark:text-slate-100 dark:disabled:bg-surface-800 dark:disabled:text-slate-500"
+                >
+                  {Object.values(UnitType).map((unit) => (
+                    <option key={unit} value={unit}>{normalizeUnit(unit)}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="block text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">
+                Rate
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={isQuickAddPricedType ? formData.rate : 0}
+                  onChange={(event) => setFormData((prev) => ({ ...prev, rate: Number(event.target.value) || 0 }))}
+                  onFocus={(event) => event.target.select()}
+                  disabled={!isQuickAddPricedType}
+                  className="mt-2 w-full rounded-app border border-slate-200 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-primary-400 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:border-slate-600 dark:bg-surface-900 dark:text-slate-100 dark:disabled:bg-surface-800 dark:disabled:text-slate-500"
+                />
+              </label>
+              <label className="block text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">
+                Trade
+                <select
+                  value={isQuickAddPricedType ? formData.tradePackageId : ''}
+                  onChange={(event) => setFormData((prev) => ({ ...prev, tradePackageId: event.target.value }))}
+                  disabled={!isQuickAddPricedType}
+                  className="mt-2 w-full rounded-app border border-slate-200 bg-white px-3 py-3 text-sm font-medium text-slate-900 outline-none focus:border-primary-400 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:border-slate-600 dark:bg-surface-900 dark:text-slate-100 dark:disabled:bg-surface-800 dark:disabled:text-slate-500"
+                >
+                  <option value="">- None -</option>
+                  {trades.map((trade) => (
+                    <option key={trade.id} value={trade.id}>{trade.name}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <label className="block text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">
+              Location
+              <select
+                value={quickAddTargetValue}
+                onChange={(event) => onQuickAddTargetChange?.(event.target.value)}
+                data-help-id="help-quick-add-location"
+                className="mt-2 w-full rounded-app border border-slate-200 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-primary-400 dark:border-slate-600 dark:bg-surface-900 dark:text-slate-100"
+              >
+                {quickAddTargets.map((target) => (
+                  <option key={target.value} value={target.value}>{target.label}</option>
+                ))}
+              </select>
+            </label>
+            {quickAddAnchorLabel && onQuickAddPlacementChange && (
+              <label className="block text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">
+                Selected item placement
+                <select
+                  value={quickAddPlacement}
+                  onChange={(event) => onQuickAddPlacementChange(event.target.value as 'before' | 'after')}
+                  className="mt-2 w-full rounded-app border border-slate-200 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-primary-400 dark:border-slate-600 dark:bg-surface-900 dark:text-slate-100"
+                >
+                  <option value="before">Before {quickAddAnchorLabel}</option>
+                  <option value="after">After {quickAddAnchorLabel}</option>
+                </select>
+              </label>
+            )}
+            {isQuickAddPricedType && hasNumbers && (
+              <div data-help-id="help-quick-add-sequence" className="rounded-app-lg border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-surface-900">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">
+                      Create multiple items
+                    </div>
+                    <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Uses the first number in the description as the sequence value.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsQuickAddSequenceOpen((current) => !current)}
+                    className="workspace-secondary-btn px-3 py-2 text-xs"
+                  >
+                    <ListPlus className="h-3.5 w-3.5" />
+                    {isQuickAddSequenceOpen ? 'Hide' : 'Create sequence'}
+                  </button>
+                </div>
+                {isQuickAddSequenceOpen && (
+                  <div className="mt-4 space-y-4">
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <label className="block text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">
+                        Start
+                        <input type="number" step="0.01" value={sequenceStart} onChange={(event) => setSequenceStart(Number(event.target.value) || 0)} className="mt-2 w-full rounded-app border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-primary-400 dark:border-slate-600 dark:bg-surface-900 dark:text-slate-100" />
+                      </label>
+                      <label className="block text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">
+                        End
+                        <input type="number" step="0.01" value={sequenceEnd} onChange={(event) => setSequenceEnd(Number(event.target.value) || 0)} className="mt-2 w-full rounded-app border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-primary-400 dark:border-slate-600 dark:bg-surface-900 dark:text-slate-100" />
+                      </label>
+                      <label className="block text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">
+                        Interval
+                        <input type="number" min="0.01" step="0.01" value={sequenceStep} onChange={(event) => setSequenceStep(Number(event.target.value) || 0)} className="mt-2 w-full rounded-app border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-primary-400 dark:border-slate-600 dark:bg-surface-900 dark:text-slate-100" />
+                      </label>
+                    </div>
+                    <div className="rounded-app border border-slate-200 bg-slate-50 px-3 py-3 text-xs text-slate-600 dark:border-slate-700 dark:bg-surface-800 dark:text-slate-300">
+                      <div className="font-semibold text-slate-700 dark:text-slate-100">Sequence preview</div>
+                      <div className="mt-2 space-y-1">
+                        {sequencePreview.length === 0 ? (
+                          <div>No preview yet. Add a numeric value in the description and a valid range.</div>
+                        ) : (
+                          sequencePreview.slice(0, 5).map((entry) => (
+                            <div key={entry} className="truncate">{entry}</div>
+                          ))
+                        )}
+                        {sequencePreview.length > 5 && (
+                          <div className="text-slate-400 dark:text-slate-500">+ {sequencePreview.length - 5} more items</div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+          <div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-surface-muted px-5 py-4 dark:border-slate-700 dark:bg-surface-800">
+            <div className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+              {isQuickAddPricedType ? `Total: ${formatCurrency(safeMul(formData.quantity, formData.rate))}` : 'Non-priced line'}
+            </div>
+            <div className="flex items-center gap-3">
+              {isQuickAddSequenceOpen && onSaveMultiple && sequencePreview.length > 0 && (
+                <>
+                  <button onClick={() => handleQuickAddSequenceSave(true)} className="workspace-secondary-btn px-4 py-2 text-xs">
+                    Create sequence and continue
+                  </button>
+                  <button onClick={() => handleQuickAddSequenceSave(false)} className="workspace-secondary-btn px-4 py-2 text-xs">
+                    Create sequence
+                  </button>
+                </>
+              )}
+              {onSaveAndAddAnother && (
+                <button onClick={onSaveAndAddAnother} className="workspace-secondary-btn px-4 py-2 text-xs">
+                  Save and add another
+                </button>
+              )}
+              <button onClick={onSave} className="workspace-primary-btn px-4 py-2 text-xs">
+                Save item
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-4 dark:bg-black/70">
       <div
         ref={contentRef}
         {...contentProps}
         aria-labelledby="item-editor-title"
-        className={`bg-surface dark:bg-surface-900 w-full ${isLibraryMode ? 'max-w-2xl' : 'max-w-5xl'} rounded-app-lg border border-slate-200 dark:border-slate-700 shadow-app-lg flex flex-col max-h-[90vh] overflow-hidden`}
+        data-help-id="help-item-editor-main"
+        className={`w-full ${isLibraryMode ? 'max-w-2xl' : 'max-w-[72rem]'} rounded-app-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-surface-900 shadow-[0_32px_80px_-24px_rgba(15,23,42,0.45)] flex flex-col max-h-[90vh] overflow-hidden`}
       >
-        <div className="px-6 py-5 border-b border-slate-200 dark:border-slate-700 shrink-0 bg-surface/90 dark:bg-surface-900/95">
+        <div className="px-6 py-5 border-b border-slate-200 dark:border-slate-700 shrink-0 bg-white dark:bg-surface-900">
           <div className="flex justify-between items-start gap-4">
             <div className="min-w-0">
               <div className="workspace-chip">
                 {isLibraryMode ? <Lightbulb className="w-3 h-3" /> : <Sparkles className="w-3 h-3" />}
                 {isLibraryMode ? 'Library editor' : 'Bill editor'}
               </div>
-              <h2 id="item-editor-title" className="mt-3 text-xl font-semibold text-slate-900 dark:text-slate-100">{isLibraryMode ? 'Standard item' : 'Bill item editor'}</h2>
+              <h2 id="item-editor-title" className="mt-3 text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">{isLibraryMode ? 'Standard item' : (formData.reference || 'Bill item editor')}</h2>
               <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                {isLibraryMode ? 'Create and refine reusable library wording.' : 'Edit the item details, then move into dimensions or market analysis when needed.'}
+                {isLibraryMode ? 'Create and refine reusable library wording.' : 'Quick commercial editing here, with dimensions and research available when you need more depth.'}
               </p>
               {(contextTitle || contextDetail) && (
                 <div className="mt-4 rounded-app border border-slate-200/80 bg-surface-muted/50 px-3 py-2.5 text-xs text-slate-600 dark:border-slate-700 dark:bg-surface-800/70 dark:text-slate-300">
@@ -464,62 +929,85 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contex
                 </div>
               )}
             </div>
-                <button onClick={onClose} className="p-2 hover:bg-surface-muted dark:hover:bg-surface-800 rounded-app-sm transition-colors text-slate-500 dark:text-slate-400"><X className="w-5 h-5" /></button>
+            <div className="flex items-center gap-2">
+              <HelpButton compact onClick={() => app?.openHelp('ITEM_EDITOR')} />
+              <button onClick={onClose} className="p-2 hover:bg-surface-muted dark:hover:bg-surface-800 rounded-app-sm transition-colors text-slate-500 dark:text-slate-400"><X className="w-5 h-5" /></button>
+            </div>
           </div>
           {!isLibraryMode && (
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setActiveTab('general')} className={activeTab === 'general' ? 'workspace-tab-btn-active' : 'workspace-tab-btn'}>General</button>
-              {isPriced && <button onClick={() => setActiveTab('dimensions')} className={activeTab === 'dimensions' ? 'workspace-tab-btn-active' : 'workspace-tab-btn'}>Dimensions</button>}
-              {isPriced && <button onClick={() => setActiveTab('market')} className={activeTab === 'market' ? 'workspace-tab-btn-active' : 'workspace-tab-btn'}>Market analysis</button>}
-            </div>
-          )}
-          {!isLibraryMode && itemPositionLabel && (
-            <div className="mt-4 flex items-center justify-between gap-3 rounded-app border border-slate-200/80 bg-surface-muted/60 px-3 py-2 text-xs text-slate-500 dark:border-slate-700 dark:bg-surface-800/70 dark:text-slate-300">
-              <span className="font-medium">{itemPositionLabel}</span>
-              <div className="flex items-center gap-2">
-                <button type="button" onClick={onPreviousItem} disabled={!canGoPrevious} className="workspace-secondary-btn px-3 py-1.5 text-xs disabled:opacity-50">
-                  <ChevronLeft className="h-3.5 w-3.5" />
-                  Previous
-                </button>
-                <button type="button" onClick={onNextItem} disabled={!canGoNext} className="workspace-secondary-btn px-3 py-1.5 text-xs disabled:opacity-50">
-                  Next
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </button>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-app border border-slate-200/80 bg-surface-muted/45 px-3 py-2.5 dark:border-slate-700 dark:bg-surface-800/60">
+              <div className="flex flex-wrap items-center gap-2">
+                <button onClick={() => setActiveTab('general')} className={activeTab === 'general' ? 'workspace-tab-btn-active' : 'workspace-tab-btn'}>General</button>
+                {isPriced && <button onClick={() => setActiveTab('dimensions')} className={activeTab === 'dimensions' ? 'workspace-tab-btn-active' : 'workspace-tab-btn'}>Dimensions</button>}
+                {isPriced && <button onClick={() => setActiveTab('market')} className={activeTab === 'market' ? 'workspace-tab-btn-active' : 'workspace-tab-btn'}>Market analysis</button>}
               </div>
+              {(itemPositionLabel || canGoPrevious || canGoNext) && (
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  {itemPositionLabel && (
+                    <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 dark:border-slate-700 dark:bg-surface-900 dark:text-slate-300">
+                      {itemPositionLabel}
+                    </span>
+                  )}
+                  <button type="button" onClick={onPreviousItem} disabled={!canGoPrevious} className="workspace-secondary-btn px-3 py-1.5 text-xs disabled:opacity-50">
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    Previous
+                  </button>
+                  <button type="button" onClick={onNextItem} disabled={!canGoNext} className="workspace-secondary-btn px-3 py-1.5 text-xs disabled:opacity-50">
+                    Next
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
-        <div className="flex-1 overflow-y-auto p-6 bg-surface-50 dark:bg-surface-950">
-          {!isLibraryMode && formData.description.trim() && (
-            <div className="mb-5 rounded-app-lg border border-slate-200/80 bg-surface dark:border-slate-700 dark:bg-surface-900 px-4 py-3 shadow-card">
-              <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400 dark:text-slate-500">
-                Item description
-              </div>
-              <div className="mt-2 text-sm leading-6 text-slate-800 dark:text-slate-100">
-                {formData.description}
-              </div>
-            </div>
-          )}
+        <div className="flex-1 overflow-y-auto bg-slate-50 p-6 dark:bg-surface-950">
            {activeTab === 'general' && (
              <div className="space-y-5 animate-in fade-in">
+                {!isLibraryMode && (
+                  <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
+                    <div data-help-id="help-item-editor-ai" className="rounded-app-lg border border-slate-200/80 bg-white/88 px-4 py-4 dark:border-slate-700 dark:bg-surface-900/92">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">Editing focus</div>
+                      <div className="mt-2 text-sm font-semibold text-slate-900 dark:text-slate-100">{formData.reference || 'Selected bill item'}</div>
+                      <div className="mt-1 text-sm leading-6 text-slate-500 dark:text-slate-400">This is the same live draft shown in the inspector. Save here when you are happy with the wording, trade, and pricing.</div>
+                    </div>
+                    <div className="rounded-app-lg border border-slate-200/80 bg-white/88 px-4 py-4 dark:border-slate-700 dark:bg-surface-900/92">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">Trade assignment</div>
+                      <select
+                        aria-label="Trade package"
+                        value={formData.tradePackageId}
+                        onChange={(e) => setFormData({ ...formData, tradePackageId: e.target.value })}
+                        className="mt-3 w-full bg-surface dark:bg-surface-900 border border-slate-200 dark:border-slate-600 rounded-app-sm px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
+                      >
+                        <option value="">- None -</option>
+                        {trades.map((trade) => (
+                          <option key={trade.id} value={trade.id}>{trade.name}</option>
+                        ))}
+                      </select>
+                      <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                        {activeTrade ? `Currently feeding ${activeTrade.name}.` : 'Not yet allocated to a trade package.'}
+                      </div>
+                    </div>
+                  </div>
+                )}
                 <div className="space-y-2 relative">
                     <div className="flex justify-between items-center">
-                    <label className="text-xs font-medium text-slate-500 dark:text-slate-400">Description</label>
+                    <label className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">Description</label>
                     <div className="flex gap-3">
                       {hasNumbers && !isExpanding && !isLibraryMode && (
                         <button onClick={() => setIsExpanding(true)} className="workspace-tertiary-btn px-0 py-0 text-xs"><Wand2 className="w-3 h-3" /> Smart interval expand</button>
                       )}
                       {isPriced && !isLibraryMode && (
-                        <button onClick={handleAiRate} disabled={isRateLoading || formData.aiLocks.rate} className="workspace-tertiary-btn px-0 py-0 text-xs disabled:opacity-60">
+                        <button onClick={handleAiRate} disabled={isRateLoading || formData.aiLocks.rate} className="workspace-tertiary-btn px-0 py-0 text-xs disabled:opacity-60" title="Estimate a working UK rate for this selected item">
                           {isRateLoading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
-                          AI rate
+                          AI rate item
                         </button>
                       )}
-                      <button onClick={onAiFetch} disabled={isAiLoading || formData.aiLocks.description} className="workspace-tertiary-btn px-0 py-0 text-xs disabled:opacity-50">{isAiLoading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />} AI refine</button>
+                      <button onClick={onAiFetch} disabled={isAiLoading || formData.aiLocks.description} className="workspace-tertiary-btn px-0 py-0 text-xs disabled:opacity-50" title="Refine the wording for this selected item only">{isAiLoading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />} AI refine draft</button>
                     </div>
                   </div>
-                  {!isLibraryMode && (
-                    <div className="flex flex-wrap gap-2">
+                    {!isLibraryMode && (
+                      <div className="flex flex-wrap gap-2">
                       <button type="button" onClick={() => toggleAiLock('description')} className={`rounded-full border px-3 py-1.5 text-[11px] font-medium transition-colors ${formData.aiLocks.description ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-200' : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-surface-900 dark:text-slate-300'}`}>
                         {formData.aiLocks.description ? 'Description locked' : 'Lock description'}
                       </button>
@@ -528,6 +1016,27 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contex
                           {formData.aiLocks.rate ? 'Rate locked' : 'Lock rate'}
                         </button>
                       )}
+                    </div>
+                  )}
+                    {!isLibraryMode && (
+                    <div className="rounded-app border border-slate-200/80 bg-surface-muted/45 px-3 py-3 text-[11px] leading-5 text-slate-600 dark:border-slate-700 dark:bg-surface-800/60 dark:text-slate-300">
+                      <div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400 dark:text-slate-500">
+                        AI preflight
+                      </div>
+                      <div className="mt-2 grid gap-2 md:grid-cols-2">
+                        <div className="rounded-app-sm border border-slate-200/70 bg-white/80 px-3 py-2 dark:border-slate-700 dark:bg-surface-900/80">
+                          <div className="font-semibold text-slate-700 dark:text-slate-200">AI refine</div>
+                          <div className="mt-1">Uses {aiRefineUses.join(' • ')}.</div>
+                          <div className="mt-1 text-slate-500 dark:text-slate-400">Changes the description draft only. Review it before saving.</div>
+                        </div>
+                        {isPriced && (
+                          <div className="rounded-app-sm border border-slate-200/70 bg-white/80 px-3 py-2 dark:border-slate-700 dark:bg-surface-900/80">
+                            <div className="font-semibold text-slate-700 dark:text-slate-200">AI rate</div>
+                            <div className="mt-1">Uses {aiRateUses.join(' • ')}.</div>
+                            <div className="mt-1 text-slate-500 dark:text-slate-400">Changes the rate field only. Total updates from the new rate and nothing is final until you save.</div>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   )}
                   {isExpanding ? (
@@ -542,9 +1051,9 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contex
                           <button onClick={() => setIsExpanding(false)} className="workspace-tertiary-btn px-4 py-2 text-xs">Cancel</button>
                        </div>
                     </div>
-                  ) : (
-                    <textarea autoFocus className="w-full bg-surface dark:bg-surface-900 border border-slate-200 dark:border-slate-600 rounded-app p-4 text-sm min-h-[120px] outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500" value={formData.description} onChange={(e) => setFormData({...formData, description: e.target.value})} placeholder="Work description..." />
-                  )}
+                    ) : (
+                <textarea autoFocus spellCheck={spellcheckPreference.enabled} lang={spellcheckPreference.enabled ? spellcheckPreference.language : undefined} className="w-full bg-white/90 dark:bg-surface-900 border border-slate-200/90 dark:border-slate-600 rounded-app p-4 text-sm min-h-[132px] leading-6 outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500" value={plainDescription} onChange={(e) => setFormData({...formData, description: e.target.value})} placeholder="Describe the work item..." />
+                    )}
                   {smartSuggestion && (
                      <div onClick={applySmartSuggestion} className="absolute bottom-2 right-2 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-200 px-3 py-1.5 rounded-app-sm flex items-center gap-2 text-xs font-medium cursor-pointer hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-700">
                         <Lightbulb className="w-3.5 h-3.5" />
@@ -555,18 +1064,17 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contex
                 </div>
                 
                 {isPriced && (
-                  <div className={`grid ${isLibraryMode ? 'grid-cols-1' : 'grid-cols-4'} gap-4`}>
+                  <div className={`grid ${isLibraryMode ? 'grid-cols-1' : 'grid-cols-3'} gap-4`}>
                     {!isLibraryMode && (
-                      <div className="rounded-app-lg border border-slate-200/80 dark:border-slate-700 bg-surface dark:bg-surface-900 shadow-card p-4">
+                      <div className="rounded-app-lg border border-slate-200/80 dark:border-slate-700 bg-white/88 dark:bg-surface-900/92 p-4">
                         <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400 dark:text-slate-500">Current total</div>
                         <div className="mt-2 text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums">{formatCurrency(safeMul(formData.quantity, formData.rate))}</div>
                         <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">Updates live as quantity and rate change.</div>
                       </div>
                     )}
-                    <div className="rounded-app-lg border border-slate-200/80 dark:border-slate-700 bg-surface dark:bg-surface-900 shadow-card p-4"><label className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400 mb-2 block">Unit</label><select className="w-full bg-surface dark:bg-surface-900 border border-slate-200 dark:border-slate-600 rounded-app-sm px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500" value={formData.unit} onChange={(e) => setFormData({...formData, unit: e.target.value})}>{Object.values(UnitType).map(u => <option key={u} value={u}>{u}</option>)}</select></div>
+                    <div className="rounded-app-lg border border-slate-200/80 dark:border-slate-700 bg-white/88 dark:bg-surface-900/92 p-4"><label className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400 mb-2 block">Unit</label><select className="w-full bg-surface dark:bg-surface-900 border border-slate-200 dark:border-slate-600 rounded-app-sm px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500" value={normalizeUnit(formData.unit)} onChange={(e) => setFormData({...formData, unit: normalizeUnit(e.target.value)})}>{Object.values(UnitType).map(u => <option key={u} value={u}>{normalizeUnit(u)}</option>)}</select></div>
                     {!isLibraryMode && (
-                      <>
-                        <div className="rounded-app-lg border border-slate-200/80 dark:border-slate-700 bg-surface dark:bg-surface-900 shadow-card p-4">
+                        <div className="rounded-app-lg border border-slate-200/80 dark:border-slate-700 bg-white/88 dark:bg-surface-900/92 p-4">
                           <div className="mb-2 flex items-center justify-between gap-3">
                             <label className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">Rate (GBP)</label>
                             <span className="rounded-full border border-slate-200/80 bg-surface-muted/70 px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500 dark:border-slate-700 dark:bg-surface-800 dark:text-slate-400">
@@ -597,8 +1105,6 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contex
                             </div>
                           )}
                         </div>
-                        <div className="rounded-app-lg border border-slate-200/80 dark:border-slate-700 bg-surface dark:bg-surface-900 shadow-card p-4 flex flex-col justify-end"><button onClick={onSave} className="workspace-primary-btn w-full text-xs" title="Save (Ctrl+S)">Save</button></div>
-                      </>
                     )}
                   </div>
                 )}
@@ -613,12 +1119,30 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({ config, contex
                     <button type="button" onClick={() => toggleAiLock('measurements')} className={`rounded-full border px-3 py-1.5 text-[11px] font-medium transition-colors ${formData.aiLocks.measurements ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-200' : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-surface-900 dark:text-slate-300'}`}>
                       {formData.aiLocks.measurements ? 'Measurements locked' : 'Lock measurements'}
                     </button>
-                    <button onClick={startAiMeasure} className="workspace-secondary-btn px-3 py-1.5 text-xs" disabled={isAiMeasureLoading || formData.aiLocks.measurements}>
+                    <button onClick={startAiMeasure} className="workspace-secondary-btn px-3 py-1.5 text-xs" disabled={isAiMeasureLoading || formData.aiLocks.measurements} title="Measure this selected item from drawings or answers">
                       {isAiMeasureLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Ruler className="w-3.5 h-3.5" />}
-                      AI measure
+                      AI measure item
                     </button>
                     <button onClick={addDimensionRow} className="bg-surface-muted dark:bg-surface-800 text-slate-700 dark:text-slate-200 hover:bg-surface-200 dark:hover:bg-surface-900 px-3 py-1.5 rounded-app-sm text-xs font-medium transition-colors" title="Shortcut: Alt + Plus">+ Row</button>
                   </div>
+               </div>
+
+               <div className="rounded-app border border-slate-200/80 bg-surface-muted/50 px-3 py-3 text-[11px] leading-5 text-slate-600 dark:border-slate-700 dark:bg-surface-800/70 dark:text-slate-300 shrink-0">
+                 <div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400 dark:text-slate-500">
+                   AI preflight
+                 </div>
+                 <div className="mt-2 grid gap-2 md:grid-cols-2">
+                   <div className="rounded-app-sm border border-slate-200/70 bg-white/80 px-3 py-2 dark:border-slate-700 dark:bg-surface-900/80">
+                     <div className="font-semibold text-slate-700 dark:text-slate-200">AI measure</div>
+                     <div className="mt-1">Uses {aiMeasureUses.join(' • ')}.</div>
+                     <div className="mt-1 text-slate-500 dark:text-slate-400">It updates the measurement grid and recalculates quantity in this draft only. Review before saving.</div>
+                   </div>
+                   <div className="rounded-app-sm border border-slate-200/70 bg-white/80 px-3 py-2 dark:border-slate-700 dark:bg-surface-900/80">
+                     <div className="font-semibold text-slate-700 dark:text-slate-200">Locks and review</div>
+                     <div className="mt-1">Locked measurements block overwrite. Uploaded drawings stay in this AI measure session only.</div>
+                     <div className="mt-1 text-slate-500 dark:text-slate-400">Close the panel to stop, or apply the measured rows and continue editing before Save.</div>
+                   </div>
+                 </div>
                </div>
 
                {isAiMeasureOpen && (

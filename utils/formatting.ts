@@ -3,6 +3,13 @@ export const formatCurrency = (val: number) => {
   return (val || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 };
 
+export const normalizeUnit = (unit?: string | null) => {
+  const value = (unit || '').trim().toLowerCase();
+  if (!value) return '';
+  if (value === 'hr' || value === 'hour' || value === 'hours') return 'hrs';
+  return value;
+};
+
 export const getContractorStyle = (idx: number) => {
   const styles = [
     { bg: 'bg-red-50', text: 'text-red-700', border: 'border-red-200', icon: 'bg-red-100', dot: 'bg-red-500' },

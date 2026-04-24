@@ -129,7 +129,7 @@ export const Header = ({
           className="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-slate-200 dark:border-slate-600 text-xs font-medium text-slate-500 dark:text-slate-400 hover:bg-surface-muted dark:hover:bg-surface-800"
         >
           <Clock className="w-3.5 h-3.5" />
-          <span>v0.1.0 Pre-beta</span>
+                  <span>v0.1.6 Pre-Beta</span>
         </button>
         {activeBill && (
           <button

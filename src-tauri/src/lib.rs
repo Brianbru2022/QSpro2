@@ -13,6 +13,8 @@ pub fn run() {
       gemini::is_gemini_configured,
       gemini::get_gemini_config_status,
       gemini::import_gemini_config,
+      gemini::import_gemini_config_json,
+      gemini::validate_and_store_gemini_config_json,
       gemini::remove_gemini_config,
       gemini::gemini_generate_content,
     ])

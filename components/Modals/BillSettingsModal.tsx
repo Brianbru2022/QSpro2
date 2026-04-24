@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Home, Save, X } from 'lucide-react';
 import type { BoQBill } from '../../types';
 import { useModalFocus } from '../../hooks/useModalFocus';
@@ -11,12 +11,19 @@ interface BillSettingsModalProps {
 
 export const BillSettingsModal: React.FC<BillSettingsModalProps> = ({ bill, onSave, onClose }) => {
   const [billType, setBillType] = useState<'STANDARD' | 'HOUSE_TYPE'>(bill.billType || 'STANDARD');
+  const [houseTypeName, setHouseTypeName] = useState<string>(bill.houseTypeName || bill.name);
   const [houseTypeQuantity, setHouseTypeQuantity] = useState<number>(bill.houseTypeQuantity || 1);
   const { contentRef, contentProps } = useModalFocus(true, onClose);
+
+  useEffect(() => {
+    if (billType !== 'HOUSE_TYPE') return;
+    setHouseTypeName((previous) => previous.trim() ? previous : bill.houseTypeName || bill.name);
+  }, [bill.houseTypeName, bill.name, billType]);
 
   const handleSave = () => {
     onSave({
       billType,
+      houseTypeName: billType === 'HOUSE_TYPE' ? (houseTypeName.trim() || bill.name) : undefined,
       houseTypeQuantity: billType === 'HOUSE_TYPE' ? Math.max(1, Number(houseTypeQuantity) || 1) : 1,
     });
     onClose();
@@ -90,12 +97,24 @@ export const BillSettingsModal: React.FC<BillSettingsModalProps> = ({ bill, onSa
 
           {billType === 'HOUSE_TYPE' && (
             <section className="workspace-sidebar p-5">
-              <div className="text-[11px] font-semibold uppercase tracking-[0.24em] text-slate-400 dark:text-slate-500">House type quantity</div>
-              <h3 className="mt-2 text-xl font-semibold tracking-tight text-slate-950 dark:text-slate-50">Number of repeated units</h3>
+              <div className="text-[11px] font-semibold uppercase tracking-[0.24em] text-slate-400 dark:text-slate-500">House type setup</div>
+              <h3 className="mt-2 text-xl font-semibold tracking-tight text-slate-950 dark:text-slate-50">Name and number of repeated units</h3>
               <p className="mt-2 text-sm leading-6 text-slate-500 dark:text-slate-300">
-                The summary page will multiply this bill, and optionally its sections, by this number of houses.
+                This house type name starts from the bill name, but you can change it for summaries and tender reporting. The summary page will multiply this bill, and optionally its sections, by the number of houses below.
               </p>
-              <div className="mt-5 max-w-xs">
+              <div className="mt-5 grid gap-5 md:grid-cols-2">
+                <div>
+                  <label className="mb-2 block text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-400 dark:text-slate-500">House type name</label>
+                  <input
+                    type="text"
+                    value={houseTypeName}
+                    onChange={(event) => setHouseTypeName(event.target.value)}
+                    className="workspace-input"
+                    aria-label="House type name"
+                    placeholder={bill.name}
+                  />
+                </div>
+                <div className="max-w-xs">
                 <label className="mb-2 block text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-400 dark:text-slate-500">Units of this house type</label>
                 <input
                   type="number"
@@ -106,6 +125,7 @@ export const BillSettingsModal: React.FC<BillSettingsModalProps> = ({ bill, onSa
                   className="workspace-input"
                   aria-label="Number of houses for this house type"
                 />
+                </div>
               </div>
             </section>
           )}

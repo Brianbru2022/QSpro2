@@ -28,6 +28,28 @@ pub struct GeminiConfigStatus {
     config_path: Option<String>,
 }
 
+fn normalize_stored_config(raw: &str) -> Result<GeminiStoredConfig, String> {
+    let mut parsed = serde_json::from_str::<GeminiStoredConfig>(raw)
+        .map_err(|e| format!("AI config file is invalid JSON: {e}"))?;
+
+    parsed.provider = if parsed.provider.trim().is_empty() {
+        "gemini".to_string()
+    } else {
+        parsed.provider.trim().to_lowercase()
+    };
+
+    if parsed.provider != "gemini" {
+        return Err("Only Gemini AI config files are currently supported.".to_string());
+    }
+
+    parsed.api_key = parsed.api_key.trim().to_string();
+    if parsed.api_key.is_empty() {
+        return Err("AI config file does not contain a valid apiKey.".to_string());
+    }
+
+    Ok(parsed)
+}
+
 fn ensure_env_loaded() {
     let _ = dotenvy::dotenv();
 }
@@ -136,22 +158,59 @@ pub fn get_gemini_config_status(app: AppHandle) -> Result<GeminiConfigStatus, St
 pub fn import_gemini_config(app: AppHandle, path: String) -> Result<GeminiConfigStatus, String> {
     let raw = fs::read_to_string(&path)
         .map_err(|e| format!("Unable to read AI config file: {e}"))?;
-    let mut parsed = serde_json::from_str::<GeminiStoredConfig>(&raw)
-        .map_err(|e| format!("AI config file is invalid JSON: {e}"))?;
+    import_gemini_config_json(app, raw)
+}
 
-    parsed.provider = if parsed.provider.trim().is_empty() {
-        "gemini".to_string()
-    } else {
-        parsed.provider.trim().to_lowercase()
-    };
+#[tauri::command]
+pub fn import_gemini_config_json(
+    app: AppHandle,
+    json: String,
+) -> Result<GeminiConfigStatus, String> {
+    let parsed = normalize_stored_config(&json)?;
 
-    if parsed.provider != "gemini" {
-        return Err("Only Gemini AI config files are currently supported.".to_string());
-    }
+    write_stored_config(&app, &parsed)?;
+    current_config_status(&app)
+}
 
-    parsed.api_key = parsed.api_key.trim().to_string();
-    if parsed.api_key.is_empty() {
-        return Err("AI config file does not contain a valid apiKey.".to_string());
+#[tauri::command]
+pub async fn validate_and_store_gemini_config_json(
+    app: AppHandle,
+    json: String,
+) -> Result<GeminiConfigStatus, String> {
+    let parsed = normalize_stored_config(&json)?;
+    let model = parsed
+        .default_model
+        .clone()
+        .unwrap_or_else(|| "gemini-3-flash-preview".to_string());
+
+    let url = format!(
+        "{}/models/{}:generateContent?key={}",
+        GEMINI_BASE_URL,
+        model,
+        urlencoding::encode(parsed.api_key.trim())
+    );
+    let body = serde_json::json!({
+        "contents": [{
+            "parts": [{ "text": "Reply with OK only." }]
+        }]
+    });
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let res = client
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("Unable to validate AI configuration: {e}"))?;
+
+    let status = res.status();
+    let text = res.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("AI configuration validation failed ({}): {}", status, text));
     }
 
     write_stored_config(&app, &parsed)?;

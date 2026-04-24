@@ -4,15 +4,38 @@ import autoTable from 'jspdf-autotable';
 import type { ProjectSummaryData } from './projectSummary';
 import type { Project } from '../types';
 
-async function downloadExcelWorkbook(workbook: ExcelJS.Workbook, filename: string) {
-  const buffer = await workbook.xlsx.writeBuffer();
-  const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+async function saveBlobToFile(blob: Blob, filename: string, filters: Array<{ name: string; extensions: string[] }>) {
+  const tauri = typeof window !== 'undefined' ? (window as unknown as { __TAURI__?: unknown }).__TAURI__ : undefined;
+  if (tauri) {
+    try {
+      const { save } = await import('@tauri-apps/plugin-dialog');
+      const { writeFile } = await import('@tauri-apps/plugin-fs');
+      const path = await save({
+        defaultPath: filename,
+        filters,
+      });
+      if (!path) return false;
+      const buf = await blob.arrayBuffer();
+      await writeFile(path, new Uint8Array(buf));
+      return true;
+    } catch (error) {
+      console.warn('Tauri save failed, falling back to browser download', error);
+    }
+  }
+
   const url = window.URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = filename;
   anchor.click();
   window.URL.revokeObjectURL(url);
+  return true;
+}
+
+async function downloadExcelWorkbook(workbook: ExcelJS.Workbook, filename: string) {
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  await saveBlobToFile(blob, filename, [{ name: 'Excel workbook', extensions: ['xlsx'] }]);
 }
 
 function formatMoney(value: number) {
@@ -130,4 +153,8 @@ export function exportProjectSummaryToPdf(project: Project, summary: ProjectSumm
     blob: doc.output('blob'),
     filename: `${project.name.replace(/\s+/g, '_')}-project-summary.pdf`,
   };
+}
+
+export async function saveProjectSummaryPdf(blob: Blob, filename: string) {
+  await saveBlobToFile(blob, filename, [{ name: 'PDF', extensions: ['pdf'] }]);
 }

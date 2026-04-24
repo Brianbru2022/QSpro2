@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { PlusCircle, Calculator, Folder, Type as TypeIcon, Building2, MessageSquare, Banknote, Coins } from 'lucide-react';
 import { ItemType } from '../../types';
 
-const options: { label: string; type: ItemType; icon: React.ComponentType<{ className?: string }>; color: string }[] = [
+export const itemTypeOptions: { label: string; type: ItemType; icon: React.ComponentType<{ className?: string }>; color: string }[] = [
   { label: 'General Heading (H1)', type: 'GENERAL_HEADING', icon: Building2, color: 'text-slate-400 dark:text-slate-500' },
   { label: 'Major Heading (H2)', type: 'MAJOR_HEADING', icon: TypeIcon, color: 'text-slate-400 dark:text-slate-500' },
   { label: 'Sub Section (H3)', type: 'SUB_SECTION', icon: Folder, color: 'text-slate-400 dark:text-slate-500' },
@@ -23,11 +23,41 @@ export const ItemTypeDropdown = ({ onSelect }: { onSelect: (type: ItemType) => v
   const menuRef = useRef<HTMLDivElement>(null);
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 });
   const menuId = 'item-type-menu';
+  const estimatedMenuHeight = 320;
 
   useEffect(() => {
     if (!isOpen || !triggerRef.current) return;
-    const rect = triggerRef.current.getBoundingClientRect();
-    setMenuPosition({ top: rect.bottom + 4, left: Math.min(rect.right - 256, window.innerWidth - 272) });
+
+    const updatePosition = () => {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+
+      const viewportPadding = 12;
+      const menuWidth = 256;
+      const spaceBelow = window.innerHeight - rect.bottom - viewportPadding;
+      const openUpward = spaceBelow < Math.min(estimatedMenuHeight, 280) && rect.top > spaceBelow;
+      const top = openUpward
+        ? Math.max(viewportPadding, rect.top - estimatedMenuHeight - 4)
+        : Math.min(
+            rect.bottom + 4,
+            Math.max(viewportPadding, window.innerHeight - estimatedMenuHeight - viewportPadding)
+          );
+      const left = Math.min(
+        Math.max(viewportPadding, rect.right - menuWidth),
+        window.innerWidth - menuWidth - viewportPadding
+      );
+
+      setMenuPosition({ top, left });
+    };
+
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
   }, [isOpen]);
 
   useEffect(() => {
@@ -81,7 +111,7 @@ export const ItemTypeDropdown = ({ onSelect }: { onSelect: (type: ItemType) => v
             className="fixed w-64 bg-surface dark:bg-surface-800 rounded-app border border-slate-200 dark:border-slate-700 shadow-app-lg py-2 z-[9999] animate-in slide-in-from-top-1"
             style={{ top: menuPosition.top, left: menuPosition.left }}
           >
-            {options.map((opt) => (
+            {itemTypeOptions.map((opt) => (
               <button
                 key={opt.type}
                 type="button"

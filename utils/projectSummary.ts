@@ -25,6 +25,13 @@ function getBillType(bill: BoQBill): 'STANDARD' | 'HOUSE_TYPE' {
   return bill.billType === 'HOUSE_TYPE' ? 'HOUSE_TYPE' : 'STANDARD';
 }
 
+function getSummaryBillName(bill: BoQBill): string {
+  if (bill.billType === 'HOUSE_TYPE') {
+    return bill.houseTypeName?.trim() || bill.name;
+  }
+  return bill.name;
+}
+
 export function buildProjectSummary(project: Project, mode: ProjectSummaryMode): ProjectSummaryData {
   const rows: ProjectSummaryRow[] = [];
 
@@ -37,7 +44,7 @@ export function buildProjectSummary(project: Project, mode: ProjectSummaryMode):
       rows.push({
         id: bill.id,
         billId: bill.id,
-        billName: bill.name,
+        billName: getSummaryBillName(bill),
         billType,
         unitCount,
         baseValue,
@@ -51,7 +58,7 @@ export function buildProjectSummary(project: Project, mode: ProjectSummaryMode):
       rows.push({
         id: `${bill.id}:${section.id}`,
         billId: bill.id,
-        billName: bill.name,
+        billName: getSummaryBillName(bill),
         billType,
         sectionId: section.id,
         sectionName: section.name,

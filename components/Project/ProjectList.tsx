@@ -464,11 +464,12 @@ export const ProjectList = ({
               <div className="mt-8 flex flex-wrap items-center gap-3">
                 <button
                   onClick={onNewProject}
+                  data-help-id="home-new-project"
                   className="workspace-primary-btn px-5 py-3"
                 >
                   <PlusCircle className="w-4 h-4" /> New project
                 </button>
-                <div className="relative" ref={importMenuRef}>
+                <div className="relative" ref={importMenuRef} data-help-id="home-import">
                   <button
                     onClick={() => setImportMenuOpen((o) => !o)}
                     className="inline-flex items-center gap-2 bg-white/80 dark:bg-[rgb(27_36_44_/_0.92)] text-slate-700 dark:text-slate-200 px-5 py-3 rounded-app-sm text-sm font-medium border border-slate-200 dark:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700/80 transition-colors"
@@ -646,7 +647,7 @@ export const ProjectList = ({
         ) : (
           <>
             {/* Compact toolbar above project list: search + filters + view toggle */}
-            <div className="rounded-[24px] border border-slate-200/80 dark:border-slate-700/80 bg-surface/80 dark:bg-surface-900/70 shadow-card px-4 py-4">
+            <div data-help-id="home-project-list" className="rounded-[24px] border border-slate-200/80 dark:border-slate-700/80 bg-surface/80 dark:bg-surface-900/70 shadow-card px-4 py-4">
               <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                 <div>
                   <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Recent projects</h2>
@@ -853,8 +854,8 @@ export const ProjectList = ({
 
       {/* CITE Import Modal */}
       {isCiteModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 dark:bg-black/60 backdrop-blur-sm p-4">
-          <div className={`bg-surface dark:bg-surface-800 w-full ${previewParseResult || isMappingMode ? 'max-w-4xl' : 'max-w-lg'} rounded-app-lg shadow-app-lg border border-slate-200 dark:border-slate-700 overflow-hidden`}>
+        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/50 dark:bg-black/60 backdrop-blur-sm p-4 sm:p-6">
+          <div className={`bg-surface dark:bg-surface-800 my-auto flex max-h-[calc(100vh-2rem)] w-full flex-col ${previewParseResult || isMappingMode ? 'max-w-4xl' : 'max-w-lg'} rounded-app-lg shadow-app-lg border border-slate-200 dark:border-slate-700 overflow-hidden sm:max-h-[calc(100vh-3rem)]`}>
             <div className="px-8 py-6 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 flex justify-between items-center">
               <div>
                 <h3 className="text-xl font-semibold text-slate-900 dark:text-slate-100">{importMode === 'csv' ? 'Import CSV schedule' : 'Import CITE / EBQ'}</h3>
@@ -870,7 +871,7 @@ export const ProjectList = ({
               </div>
             )}
             
-            <div className="p-8 space-y-6">
+            <div className="min-h-0 overflow-y-auto p-8 space-y-6">
                {previewParseResult ? (
                  /* Preview & confirm (CITE or heuristic import) */
                  <div className="space-y-4">

@@ -3,7 +3,7 @@
  * Reduces prop drilling into BillView, InspectorPanel, modals, and overlays.
  */
 import React, { createContext, useContext } from 'react';
-import type { Project, BoQBill, ItemLibrary, TradePackage, PromptConfigContext } from '../types';
+import type { Project, BoQBill, ItemLibrary, TradePackage, PromptConfigContext, HelpContextId } from '../types';
 import type { EditorConfig, EditFormState } from '../types';
 import type { AppActions } from '../hooks/useAppActions';
 
@@ -68,6 +68,17 @@ export interface AppContextValue {
   isGeminiConfigured: boolean | null;
   geminiConfigSource: 'env' | 'imported' | 'none';
   refreshGeminiConfiguration: () => Promise<void>;
+  helpContextId: HelpContextId;
+  setHelpContextId: React.Dispatch<React.SetStateAction<HelpContextId>>;
+  isHelpOpen: boolean;
+  openHelp: (contextId?: HelpContextId) => void;
+  closeHelp: () => void;
+  walkthroughContextId: HelpContextId | null;
+  walkthroughStepIndex: number;
+  startWalkthrough: (contextId?: HelpContextId, stepId?: string) => void;
+  nextWalkthroughStep: () => void;
+  previousWalkthroughStep: () => void;
+  closeWalkthrough: () => void;
   /** From useAiAssistant - used by PromptModal and AI flows */
   promptConfig: {
     type: import('../types').PromptType;

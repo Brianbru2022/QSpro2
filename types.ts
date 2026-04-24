@@ -6,8 +6,8 @@ export enum UnitType {
   KG = 'kg',
   NR = 'nr',
   T = 't',
-  SUM = 'Sum',
-  HRS = 'Hrs'
+  SUM = 'sum',
+  HRS = 'hrs'
 }
 
 export type ItemType = 
@@ -62,6 +62,7 @@ export interface BoQBill {
   id: string;
   name: string;
   billType?: 'STANDARD' | 'HOUSE_TYPE';
+  houseTypeName?: string;
   houseTypeQuantity?: number;
   sections: BoQSection[];
   /** When sections.length === 0, items can live here (optional section level). */
@@ -91,9 +92,60 @@ export interface AiFieldLocks {
 
 export interface TenderTradeStatus {
   dueDate?: string;
+  budgetValue?: number;
   lastReturnReceivedAt?: string;
   responseState?: TenderResponseState;
   winnerRationale?: string;
+}
+
+export type TenderApprovalStatus =
+  | 'WINNER_SELECTED'
+  | 'APPROVAL_FORM_CREATED'
+  | 'SIGNED_APPROVAL_UPLOADED'
+  | 'APPROVED'
+  | 'REJECTED';
+
+export interface TenderApplySummary {
+  appliedAt: string;
+  contractorId: string;
+  sourceTenderPackageId: string;
+  sourceTenderPackageName: string;
+  itemsUpdated: number;
+  itemsSkipped: number;
+  itemsWithNoContractorRate: number;
+  updatedItemIds: string[];
+  skippedItemIds: string[];
+  noRateItemIds: string[];
+}
+
+export interface TenderApprovalUpload {
+  fileName: string;
+  uploadedAt: string;
+  uploadedBy?: string;
+  pdfDataUrl?: string;
+  signatureDetection?: 'DETECTED' | 'UNCERTAIN' | 'NOT_DETECTED';
+  manuallyConfirmed?: boolean;
+}
+
+export interface TenderAwardRecord {
+  tradeId: string;
+  contractorId: string;
+  contractorName: string;
+  selectedAt: string;
+  sourceTenderPackageId: string;
+  sourceTenderPackageName: string;
+  approvalStatus: TenderApprovalStatus;
+  preparedBy?: string;
+  checkedBy?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  rejectedBy?: string;
+  rejectedAt?: string;
+  rejectionReason?: string;
+  approvalFormCreatedAt?: string;
+  approvalWorkbookFileName?: string;
+  signedApproval?: TenderApprovalUpload;
+  billApplyHistory: TenderApplySummary[];
 }
 
 export type TenderResponseState =
@@ -169,9 +221,98 @@ export type BillWorkspaceLayout =
   | 'FOCUSED_SECTION'
   | 'FULL_BILL';
 
+export type BillWorkspaceMode =
+  | 'GUIDED'
+  | 'CLEAN';
+
 export type ProjectSummaryMode =
   | 'BILLS'
   | 'BILLS_AND_SECTIONS';
+
+export type HelpContextId =
+  | 'HOME'
+  | 'BILL_WORKSPACE'
+  | 'LIBRARY'
+  | 'TRADES'
+  | 'TENDER_ANALYSIS'
+  | 'ANALYTICS'
+  | 'COST_PLAN'
+  | 'PROJECT_SUMMARY'
+  | 'PROJECT_SETTINGS'
+  | 'APP_PREFERENCES'
+  | 'KEYBOARD_SHORTCUTS'
+  | 'ITEM_EDITOR'
+  | 'QUICK_ADD'
+  | 'INSPECTOR'
+  | 'IMPORT_BILL_LINES'
+  | 'COPY_CONTENT'
+  | 'ASK_AI'
+  | 'ASSEMBLIES'
+  | 'BILL_SETTINGS'
+  | 'PROMPT_MODAL'
+  | 'VERSION_HISTORY';
+
+export interface HelpSection {
+  title: string;
+  bullets: string[];
+}
+
+export interface WalkthroughStep {
+  id: string;
+  title: string;
+  body: string;
+  targetId?: string;
+}
+
+export interface HelpHowTo {
+  id: string;
+  title: string;
+  summary: string;
+  steps: string[];
+  walkthroughStepId?: string;
+}
+
+export interface HelpArticle {
+  id: HelpContextId;
+  title: string;
+  summary: string;
+  sections: HelpSection[];
+  howTos?: HelpHowTo[];
+  walkthroughSteps?: WalkthroughStep[];
+}
+
+export type HeadingDisplayStyle =
+  | 'BOLD'
+  | 'BOLD_UPPERCASE'
+  | 'BOLD_UNDERLINE';
+
+export type CommentDisplayStyle =
+  | 'MUTED_ITALIC'
+  | 'ITALIC'
+  | 'PLAIN';
+
+export type BillLineStyleKey =
+  | 'GENERAL_HEADING'
+  | 'MAJOR_HEADING'
+  | 'SUB_SECTION'
+  | 'COMMENT'
+  | 'PROVISIONAL_SUM'
+  | 'PC_SUM';
+
+export type BillLineFontFamily = 'sans' | 'serif' | 'mono';
+
+export type BillLineFontSize = 'xs' | 'sm' | 'base' | 'lg';
+
+export interface BillLineStyleConfig {
+  fontFamily: BillLineFontFamily;
+  fontSize: BillLineFontSize;
+  fontColor: string;
+  backgroundColor: string;
+  bold: boolean;
+  underline: boolean;
+  italic: boolean;
+  uppercase: boolean;
+}
 
 export interface Project {
   id: string;
@@ -191,6 +332,8 @@ export interface Project {
   tenderContractors?: Record<string, string[]>;
   /** Project-specific tender workflow metadata per trade package. */
   tenderTradeStatus?: Record<string, TenderTradeStatus>;
+  /** Controlled tender award and approval records per trade package. */
+  tenderAwards?: Record<string, TenderAwardRecord>;
   /** Manual restore points for user confidence and rollback. */
   snapshots?: ProjectSnapshot[];
   /** Allow automatic restore points before risky operations. Defaults to enabled. */
@@ -203,6 +346,18 @@ export interface Project {
   sectionAssemblies?: SectionAssembly[];
   /** Preferred bill workspace layout for this project. */
   billWorkspaceLayout?: BillWorkspaceLayout;
+  /** Preferred bill workspace mode for this project. */
+  billWorkspaceMode?: BillWorkspaceMode;
+  /** Renumber default numeric bill names like "Bill 1" when bills are reordered. */
+  renumberNumericBillsOnReorder?: boolean;
+  /** Show workflow guidance panels and next-step coaching. Defaults to enabled. */
+  showWorkflowGuidance?: boolean;
+  /** Visual treatment for bill heading lines in the live workspace. */
+  headingDisplayStyle?: HeadingDisplayStyle;
+  /** Visual treatment for comment lines in the live workspace. */
+  commentDisplayStyle?: CommentDisplayStyle;
+  /** Fine-grained bill line styling for headings, comments, and allowance rows. */
+  billLineStyles?: Partial<Record<BillLineStyleKey, BillLineStyleConfig>>;
 }
 
 // Hierarchical Library Structure
@@ -366,6 +521,7 @@ export interface EditorConfig {
   pageId?: string | null;
   item?: BoQItem | null;
   type?: ItemType;
+  insertAfterItemId?: string | null;
   libId?: string;
   folderId?: string;
   libSectionId?: string;

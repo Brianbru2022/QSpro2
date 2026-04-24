@@ -1,59 +1,213 @@
 ﻿
 import ExcelJS from 'exceljs';
-import { Project, TradePackage, BoQBill, BoQSection, BoQItem } from '../types';
+import { Project, TradePackage, BoQBill, BoQSection, BoQItem, TenderAwardRecord } from '../types';
 import { getSectionItems } from './calculations';
+import { richTextToExcelValue, stripRichText } from './richText';
 
-export const exportProjectToExcel = async (project: Project, trades: TradePackage[]) => {
-  const workbook = new ExcelJS.Workbook();
+const CURRENCY_NUM_FMT = '"£"#,##0.00';
+const QUANTITY_NUM_FMT = '#,##0.000';
+
+async function saveBlobToFile(blob: Blob, filename: string, filters: Array<{ name: string; extensions: string[] }>) {
+  const tauri = typeof window !== 'undefined' ? (window as unknown as { __TAURI__?: unknown }).__TAURI__ : undefined;
+  if (tauri) {
+    try {
+      const { save } = await import('@tauri-apps/plugin-dialog');
+      const { writeFile } = await import('@tauri-apps/plugin-fs');
+      const path = await save({
+        defaultPath: filename,
+        filters,
+      });
+      if (!path) return false;
+      const buf = await blob.arrayBuffer();
+      await writeFile(path, new Uint8Array(buf));
+      return true;
+    } catch (error) {
+      console.warn('Tauri save failed, falling back to browser download', error);
+    }
+  }
+
+  const url = window.URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  window.URL.revokeObjectURL(url);
+  return true;
+}
+
+function applyWorkbookMeta(workbook: ExcelJS.Workbook) {
   workbook.creator = 'QS Pro App';
   workbook.lastModifiedBy = 'QS Pro App';
   workbook.created = new Date();
   workbook.modified = new Date();
+}
 
-  // --- SHEET 1: SUMMARY ---
-  const summarySheet = workbook.addWorksheet('Project Summary');
-  
-  summarySheet.columns = [
-    { header: 'Item', key: 'item', width: 30 },
-    { header: 'Value', key: 'value', width: 20 },
-  ];
+function escapeSheetFormulaName(name: string) {
+  return name.replace(/'/g, "''");
+}
 
-  summarySheet.addRow({ item: 'Project Name', value: project.name });
-  summarySheet.addRow({ item: 'Client', value: project.client || 'N/A' });
-  summarySheet.addRow({ item: 'Location', value: project.location || 'N/A' });
-  summarySheet.addRow({ item: 'Date', value: new Date().toLocaleDateString() });
-  summarySheet.addRow({}); // spacer
-  summarySheet.addRow({ item: 'TOTAL PROJECT VALUE', value: 0 }); // Placeholder
-  
-  // Style Summary
-  summarySheet.getRow(1).font = { bold: true, size: 14 };
-  summarySheet.getRow(6).font = { bold: true, size: 12 };
-  summarySheet.getCell('B6').numFmt = '"£"#,##0.00';
+function buildUniqueSheetName(name: string, used: Set<string>, fallback: string) {
+  const base = (name || fallback).replace(/[:\\/?*\[\]]/g, ' ').replace(/\s+/g, ' ').trim() || fallback;
+  let next = base.slice(0, 31);
+  let counter = 2;
+  while (used.has(next)) {
+    const suffix = ` ${counter++}`;
+    next = `${base.slice(0, Math.max(1, 31 - suffix.length))}${suffix}`;
+  }
+  used.add(next);
+  return next;
+}
 
-  // --- SHEET 2: BILL OF QUANTITIES ---
-  const boqSheet = workbook.addWorksheet('Bill of Quantities');
-  
-  boqSheet.columns = [
-    { header: 'Ref', key: 'ref', width: 10, style: { alignment: { vertical: 'top' } } },
-    { header: 'Description', key: 'desc', width: 60, style: { alignment: { wrapText: true, vertical: 'top' } } },
+function configureBoqSheet(sheet: ExcelJS.Worksheet) {
+  sheet.views = [{ state: 'frozen', ySplit: 1 }];
+  sheet.pageSetup = {
+    orientation: 'landscape',
+    fitToPage: true,
+    fitToWidth: 1,
+    margins: {
+      left: 0.35,
+      right: 0.35,
+      top: 0.5,
+      bottom: 0.5,
+      header: 0.2,
+      footer: 0.2,
+    },
+  };
+  sheet.columns = [
+    { header: 'Ref', key: 'ref', width: 11, style: { alignment: { vertical: 'top', horizontal: 'center' } } },
+    { header: 'Description', key: 'desc', width: 56, style: { alignment: { wrapText: true, vertical: 'top', horizontal: 'left' } } },
     { header: 'Unit', key: 'unit', width: 10, style: { alignment: { vertical: 'top', horizontal: 'center' } } },
     { header: 'Qty', key: 'qty', width: 12, style: { alignment: { vertical: 'top', horizontal: 'right' } } },
     { header: 'Rate (£)', key: 'rate', width: 15, style: { alignment: { vertical: 'top', horizontal: 'right' } } },
-    { header: 'Total (£)', key: 'total', width: 15, style: { alignment: { vertical: 'top', horizontal: 'right' } } },
-    { header: 'Trade Package', key: 'trade', width: 20, style: { alignment: { vertical: 'top' } } },
-    { header: 'Notes', key: 'notes', width: 30, style: { alignment: { wrapText: true, vertical: 'top' } } },
+    { header: 'Total (£)', key: 'total', width: 16, style: { alignment: { vertical: 'top', horizontal: 'right' } } },
+    { header: 'Trade Package', key: 'trade', width: 22, style: { alignment: { vertical: 'top', horizontal: 'left' } } },
+    { header: 'Notes', key: 'notes', width: 24, style: { alignment: { wrapText: true, vertical: 'top', horizontal: 'left' } } },
+  ];
+  const headerRow = sheet.getRow(1);
+  headerRow.height = 24;
+  headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+  headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+  headerRow.alignment = { vertical: 'middle', horizontal: 'center' };
+  headerRow.eachCell((cell) => {
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FF0F172A' } },
+      bottom: { style: 'thin', color: { argb: 'FF0F172A' } },
+      left: { style: 'thin', color: { argb: 'FF0F172A' } },
+      right: { style: 'thin', color: { argb: 'FF0F172A' } },
+    };
+  });
+  sheet.autoFilter = 'A1:H1';
+}
+
+function setDescriptionCellValue(cell: ExcelJS.Cell, value: string | undefined | null) {
+  const richValue = richTextToExcelValue(value);
+  cell.value = richValue as ExcelJS.CellValue;
+  cell.alignment = { wrapText: true, vertical: 'top', horizontal: 'left' };
+}
+
+function styleProjectSummarySheet(sheet: ExcelJS.Worksheet, project: Project, billSummaries: Array<{ bill: BoQBill; sheetName: string; finalTotalRow?: number }>) {
+  sheet.views = [{ showGridLines: false }];
+  sheet.columns = [
+    { key: 'a', width: 22 },
+    { key: 'b', width: 26 },
+    { key: 'c', width: 18 },
+    { key: 'd', width: 18 },
+    { key: 'e', width: 18 },
   ];
 
-  // Header Styling
-  const headerRow = boqSheet.getRow(1);
-  headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-  headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } }; // Slate 900
-  headerRow.alignment = { vertical: 'middle', horizontal: 'center' };
+  sheet.mergeCells('A1:E1');
+  sheet.getCell('A1').value = 'Project Workbook';
+  sheet.getCell('A1').font = { bold: true, size: 18, color: { argb: 'FF0F172A' } };
+  sheet.getCell('A1').alignment = { horizontal: 'left', vertical: 'middle' };
 
-  const { finalTotalRow } = addBoqSheetContent(boqSheet, project.bills, trades, project.ohpPercentage);
-  if (finalTotalRow) {
-    summarySheet.getCell('B6').value = { formula: `'Bill of Quantities'!F${finalTotalRow.number}`, result: 0 };
+  sheet.mergeCells('A2:E2');
+  sheet.getCell('A2').value = `${project.name}  |  ${new Date().toLocaleDateString()}`;
+  sheet.getCell('A2').font = { size: 10, color: { argb: 'FF64748B' } };
+
+  sheet.mergeCells('A4:B4');
+  sheet.getCell('A4').value = 'Project';
+  sheet.getCell('A4').font = { bold: true, color: { argb: 'FF475569' } };
+  sheet.getCell('C4').value = project.name;
+
+  sheet.mergeCells('A5:B5');
+  sheet.getCell('A5').value = 'Bills included';
+  sheet.getCell('A5').font = { bold: true, color: { argb: 'FF475569' } };
+  sheet.getCell('C5').value = billSummaries.length;
+  sheet.getCell('C5').alignment = { horizontal: 'center' };
+
+  const headerRow = 8;
+  ['Bill', 'Sections', 'Gross total', 'Sheet'].forEach((label, index) => {
+    const cell = sheet.getCell(headerRow, index + 1);
+    cell.value = label;
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+    cell.alignment = { horizontal: index === 0 || index === 3 ? 'left' : 'center', vertical: 'middle' };
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FF1E293B' } },
+      bottom: { style: 'thin', color: { argb: 'FF1E293B' } },
+      left: { style: 'thin', color: { argb: 'FF1E293B' } },
+      right: { style: 'thin', color: { argb: 'FF1E293B' } },
+    };
+  });
+
+  billSummaries.forEach(({ bill, sheetName, finalTotalRow }, index) => {
+    const rowNumber = headerRow + 1 + index;
+    sheet.getCell(`A${rowNumber}`).value = bill.name;
+    sheet.getCell(`B${rowNumber}`).value = bill.sections.length;
+    if (finalTotalRow) {
+      sheet.getCell(`C${rowNumber}`).value = { formula: `'${escapeSheetFormulaName(sheetName)}'!F${finalTotalRow}`, result: 0 };
+      sheet.getCell(`C${rowNumber}`).numFmt = CURRENCY_NUM_FMT;
+    }
+    sheet.getCell(`D${rowNumber}`).value = sheetName;
+    ['A', 'B', 'C', 'D'].forEach((column) => {
+      const cell = sheet.getCell(`${column}${rowNumber}`);
+      cell.border = { bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } } };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: column === 'A' || column === 'D' ? 'left' : 'center',
+      };
+    });
+    if (index % 2 === 0) {
+      ['A', 'B', 'C', 'D'].forEach((column) => {
+        sheet.getCell(`${column}${rowNumber}`).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+      });
+    }
+  });
+
+  const totalRow = headerRow + billSummaries.length + 2;
+  sheet.getCell(`A${totalRow}`).value = 'Total project value';
+  sheet.getCell(`A${totalRow}`).font = { bold: true, color: { argb: 'FF0F172A' } };
+  sheet.getCell(`C${totalRow}`).value = billSummaries.length > 0 ? { formula: `SUM(C${headerRow + 1}:C${headerRow + billSummaries.length})`, result: 0 } : 0;
+  sheet.getCell(`C${totalRow}`).numFmt = CURRENCY_NUM_FMT;
+  sheet.getCell(`C${totalRow}`).font = { bold: true, size: 12, color: { argb: 'FF0F172A' } };
+  ['A', 'B', 'C', 'D'].forEach((column) => {
+    const cell = sheet.getCell(`${column}${totalRow}`);
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+    };
+  });
+
+  for (let row = 1; row <= totalRow; row += 1) {
+    sheet.getRow(row).height = sheet.getRow(row).height || 22;
   }
+}
+
+export const exportProjectToExcel = async (project: Project, trades: TradePackage[]) => {
+  const workbook = new ExcelJS.Workbook();
+  applyWorkbookMeta(workbook);
+
+  const summarySheet = workbook.addWorksheet('Project Summary');
+  const usedSheetNames = new Set<string>(['Project Summary']);
+  const billSummaries = project.bills.map((bill, index) => {
+    const sheetName = buildUniqueSheetName(`${index + 1}. ${bill.name}`, usedSheetNames, `Bill ${index + 1}`);
+    const billSheet = workbook.addWorksheet(sheetName);
+    configureBoqSheet(billSheet);
+    const { finalTotalRow } = addBoqSheetContent(billSheet, [bill], trades, project.ohpPercentage);
+    return { bill, sheetName, finalTotalRow: finalTotalRow?.number };
+  });
+  styleProjectSummarySheet(summarySheet, project, billSummaries);
 
   await downloadExcelWorkbook(workbook, `BoQ-${project.name.replace(/\s+/g, '_')}.xlsx`);
 };
@@ -66,6 +220,41 @@ function addBoqSheetContent(
   projectOhpPercentage: number
 ): { billTotalRows: number[]; grandTotalRow?: ExcelJS.Row; ohpRow?: ExcelJS.Row; finalTotalRow?: ExcelJS.Row } {
   const billTotalRows: number[] = [];
+  const addItemRow = (item: BoQItem) => {
+    const trade = trades.find(t => t.id === item.tradePackageId)?.name || '';
+    const isCost = ['PRICED', 'PROVISIONAL_SUM', 'PC_SUM'].includes(item.type);
+    const rowData = {
+      ref: isCost ? item.reference : '',
+      desc: item.description,
+      unit: isCost ? item.unit : '',
+      qty: isCost ? item.quantity : '',
+      rate: isCost ? item.rate : '',
+      total: '',
+      trade: trade,
+      notes: ''
+    };
+    const row = boqSheet.addRow(rowData);
+    const rowNum = row.number;
+    setDescriptionCellValue(row.getCell('desc'), item.description);
+
+    if (item.type === 'GENERAL_HEADING') {
+      row.font = { bold: true, size: 11, underline: true };
+    } else if (item.type === 'MAJOR_HEADING' || item.type === 'SUB_SECTION') {
+      row.font = { bold: true };
+    } else if (item.type === 'COMMENT') {
+      row.font = { italic: true, color: { argb: 'FF64748B' } };
+    } else if (isCost) {
+      row.getCell('unit').value = String(item.unit || '').toLowerCase();
+      row.getCell('total').value = { formula: `D${rowNum}*E${rowNum}`, result: item.total };
+      row.getCell('qty').numFmt = QUANTITY_NUM_FMT;
+      row.getCell('rate').numFmt = CURRENCY_NUM_FMT;
+      row.getCell('total').numFmt = CURRENCY_NUM_FMT;
+      row.eachCell((cell) => {
+        cell.border = { bottom: { style: 'hair', color: { argb: 'FFE2E8F0' } } };
+      });
+    }
+    return { row, isCost };
+  };
 
   bills.forEach(bill => {
     // Bill Header
@@ -82,43 +271,41 @@ function addBoqSheetContent(
       sectionRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } }; // Slate 100
 
       const itemTotalRows: number[] = [];
+      if (section.pages?.length) {
+        section.pages.forEach((page, pageIndex) => {
+          const pageName = page.name || `Page ${pageIndex + 1}`;
+          const pageHeaderRow = boqSheet.addRow({ desc: pageName.toUpperCase() });
+          pageHeaderRow.font = { bold: true, color: { argb: 'FF64748B' } };
+          pageHeaderRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+          const pageCostRows: number[] = [];
 
-      getSectionItems(section).forEach(item => {
-        const trade = trades.find(t => t.id === item.tradePackageId)?.name || '';
-        const isCost = ['PRICED', 'PROVISIONAL_SUM', 'PC_SUM'].includes(item.type);
-        
-        const rowData = {
-          ref: isCost ? item.reference : '',
-          desc: item.description,
-          unit: isCost ? item.unit : '',
-          qty: isCost ? item.quantity : '',
-          rate: isCost ? item.rate : '',
-          total: '', 
-          trade: trade,
-          notes: ''
-        };
+          (page.items || []).forEach((item) => {
+            const { row, isCost } = addItemRow(item);
+            if (isCost) {
+              pageCostRows.push(row.number);
+              itemTotalRows.push(row.number);
+            }
+          });
 
-        const row = boqSheet.addRow(rowData);
-        const rowNum = row.number;
-
-        // Styling based on type
-        if (item.type === 'GENERAL_HEADING') {
-          row.font = { bold: true, size: 11, underline: true };
-        } else if (item.type === 'MAJOR_HEADING') {
-          row.font = { bold: true };
-        } else if (item.type === 'COMMENT') {
-          row.font = { italic: true, color: { argb: 'FF64748B' } };
-        } else if (isCost) {
-          // Formula: Total = Qty * Rate
-          row.getCell('total').value = { formula: `D${rowNum}*E${rowNum}`, result: item.total };
-          
-          row.getCell('qty').numFmt = '#,##0.000';
-          row.getCell('rate').numFmt = '"£"#,##0.00';
-          row.getCell('total').numFmt = '"£"#,##0.00';
-          
-          itemTotalRows.push(rowNum);
-        }
-      });
+          const pageTotalRow = boqSheet.addRow({
+            desc: `PAGE TOTAL: ${pageName}`.toUpperCase(),
+            total: pageCostRows.length > 0
+              ? { formula: `SUM(${pageCostRows.map((rowNumber) => `F${rowNumber}`).join(',')})`, result: 0 }
+              : 0,
+          });
+          pageTotalRow.font = { bold: true, color: { argb: 'FF0F172A' } };
+          pageTotalRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+          pageTotalRow.getCell('total').numFmt = CURRENCY_NUM_FMT;
+          pageTotalRow.getCell('desc').alignment = { horizontal: 'right' };
+        });
+      } else {
+        getSectionItems(section).forEach((item) => {
+          const { row, isCost } = addItemRow(item);
+          if (isCost) {
+            itemTotalRows.push(row.number);
+          }
+        });
+      }
 
       // Section Sub-total Row
       const subTotalRow = boqSheet.addRow({
@@ -128,7 +315,7 @@ function addBoqSheetContent(
           : 0
       });
       subTotalRow.font = { bold: true };
-      subTotalRow.getCell('total').numFmt = '"£"#,##0.00';
+      subTotalRow.getCell('total').numFmt = CURRENCY_NUM_FMT;
       subTotalRow.getCell('desc').alignment = { horizontal: 'right' };
       sectionTotalRows.push(subTotalRow.number);
     });
@@ -142,7 +329,7 @@ function addBoqSheetContent(
     });
     billTotalRow.font = { bold: true, size: 11 };
     billTotalRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
-    billTotalRow.getCell('total').numFmt = '"£"#,##0.00';
+    billTotalRow.getCell('total').numFmt = CURRENCY_NUM_FMT;
     billTotalRow.getCell('desc').alignment = { horizontal: 'right' };
     billTotalRows.push(billTotalRow.number);
     
@@ -157,7 +344,7 @@ function addBoqSheetContent(
       : 0
   });
   grandTotalRow.font = { bold: true, size: 12 };
-  grandTotalRow.getCell('total').numFmt = '"£"#,##0.00';
+  grandTotalRow.getCell('total').numFmt = CURRENCY_NUM_FMT;
   grandTotalRow.getCell('desc').alignment = { horizontal: 'right' };
 
   // OH&P Row
@@ -166,7 +353,7 @@ function addBoqSheetContent(
     total: { formula: `F${grandTotalRow.number}*${projectOhpPercentage / 100}`, result: 0 }
   });
   ohpRow.font = { bold: true, color: { argb: 'FFD97706' } }; // Amber 600
-  ohpRow.getCell('total').numFmt = '"£"#,##0.00';
+  ohpRow.getCell('total').numFmt = CURRENCY_NUM_FMT;
   ohpRow.getCell('desc').alignment = { horizontal: 'right' };
 
   // Final Total Row
@@ -176,7 +363,7 @@ function addBoqSheetContent(
   });
   finalTotalRow.font = { bold: true, size: 14 };
   finalTotalRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFF6FF' } }; // Blue 50
-  finalTotalRow.getCell('total').numFmt = '"£"#,##0.00';
+  finalTotalRow.getCell('total').numFmt = CURRENCY_NUM_FMT;
   finalTotalRow.getCell('desc').alignment = { horizontal: 'right' };
 
   return { billTotalRows, grandTotalRow, ohpRow, finalTotalRow };
@@ -185,12 +372,7 @@ function addBoqSheetContent(
 async function downloadExcelWorkbook(workbook: ExcelJS.Workbook, filename: string) {
   const buffer = await workbook.xlsx.writeBuffer();
   const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-  const url = window.URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  window.URL.revokeObjectURL(url);
+  await saveBlobToFile(blob, filename, [{ name: 'Excel workbook', extensions: ['xlsx'] }]);
 }
 
 export const exportBillToExcel = async (project: Project, bill: BoQBill, trades: TradePackage[]) => {
@@ -522,6 +704,7 @@ export const exportTenderAnalysisToExcel = async (project: Project, trade: Trade
              
              // Comparison
              const cRow = compareSheet.addRow(rowData);
+             setDescriptionCellValue(cRow.getCell('desc'), item.description);
              if (item.type === 'GENERAL_HEADING') cRow.font = { bold: true, underline: true };
              else if (item.type === 'MAJOR_HEADING') cRow.font = { bold: true };
              else if (item.type === 'COMMENT') cRow.font = { italic: true, color: { argb: 'FF64748B' } };
@@ -529,6 +712,7 @@ export const exportTenderAnalysisToExcel = async (project: Project, trade: Trade
              // Individual
              Object.values(contractorSheets).forEach(s => {
                 const row = s.addRow(rowData);
+                setDescriptionCellValue(row.getCell('desc'), item.description);
                 if (item.type === 'GENERAL_HEADING') row.font = { bold: true, underline: true };
                 else if (item.type === 'MAJOR_HEADING') row.font = { bold: true };
                 else if (item.type === 'COMMENT') row.font = { italic: true, color: { argb: 'FF64748B' } };
@@ -589,7 +773,8 @@ export const exportTenderAnalysisToExcel = async (project: Project, trade: Trade
                          compareRowData[`rate_${a.id}`] = rate;
                          compareRowData[`total_${a.id}`] = item.quantity * rate;
                      });
-                     compareSheet.addRow(compareRowData);
+                     const compareRow = compareSheet.addRow(compareRowData);
+                     setDescriptionCellValue(compareRow.getCell('desc'), item.description);
 
                      // Negotiation sheet row (using NEGOTIATED pseudo-contractor if present)
                      const tenderRow = project.tenderData?.[item.id] || {};
@@ -640,6 +825,7 @@ export const exportTenderAnalysisToExcel = async (project: Project, trade: Trade
                        selectedTotal: negRate ? item.quantity * negRate : '',
                        sourceType: sourceTypeLabel || '',
                      });
+                     setDescriptionCellValue(negotiationRow.getCell('desc'), item.description);
 
                      negotiationRow.getCell('baseRate').numFmt = '£#,##0.00';
                      negotiationRow.getCell('selectedRate').numFmt = '£#,##0.00';
@@ -670,6 +856,7 @@ export const exportTenderAnalysisToExcel = async (project: Project, trade: Trade
                            rate: rate,
                            total: item.quantity * rate
                         });
+                        setDescriptionCellValue(row.getCell('desc'), item.description);
                         row.getCell('rate').numFmt = '£#,##0.00';
                         row.getCell('total').numFmt = '£#,##0.00';
                      });
@@ -695,14 +882,338 @@ export const exportTenderAnalysisToExcel = async (project: Project, trade: Trade
   });
 
   // Export
-  const buffer = await workbook.xlsx.writeBuffer();
-  const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-  const url = window.URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = `TenderAnalysis-${trade.name.replace(/\s+/g, '_')}.xlsx`;
-  anchor.click();
-  window.URL.revokeObjectURL(url);
+  await downloadExcelWorkbook(workbook, `TenderAnalysis-${trade.name.replace(/\s+/g, '_')}.xlsx`);
+};
+
+export const exportTenderApprovalWorkbook = async (
+  project: Project,
+  trade: TradePackage,
+  award: TenderAwardRecord
+) => {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'QS Pro App';
+  workbook.lastModifiedBy = 'QS Pro App';
+  workbook.created = new Date();
+  workbook.modified = new Date();
+
+  const analysis = (trade.contractors || [])
+    .map((contractor) => {
+      let total = 0;
+      let pricedItems = 0;
+
+      project.bills.forEach((bill) => {
+        bill.sections.forEach((section) => {
+          getSectionItems(section).forEach((item) => {
+            if (item.type === 'PRICED' && item.tradePackageId === trade.id) {
+              const rate = project.tenderData?.[item.id]?.[contractor.id] || 0;
+              total += item.quantity * rate;
+              if (rate > 0) pricedItems += 1;
+            }
+          });
+        });
+      });
+
+      return {
+        contractorId: contractor.id,
+        contractorName: contractor.name,
+        total,
+        pricedItems,
+      };
+    })
+    .sort((a, b) => a.total - b.total);
+
+  const selectedSummary = analysis.find((entry) => entry.contractorId === award.contractorId);
+  const lowestSummary = analysis[0];
+  const selectedTotal = selectedSummary?.total || 0;
+  const lowestTotal = lowestSummary?.total || 0;
+  const budgetValue = project.tenderTradeStatus?.[trade.id]?.budgetValue || 0;
+  const variance = selectedTotal - lowestTotal;
+  const variancePct = lowestTotal > 0 ? variance / lowestTotal : 0;
+  const budgetVariance = budgetValue > 0 ? selectedTotal - budgetValue : 0;
+  const budgetVariancePct = budgetValue > 0 ? budgetVariance / budgetValue : 0;
+  const winnerRationale = project.tenderTradeStatus?.[trade.id]?.winnerRationale || 'No rationale recorded.';
+  const watermarkLabel = award.approvalStatus === 'REJECTED'
+    ? 'REJECTED'
+    : award.approvalStatus === 'APPROVED'
+    ? 'CONFIRMED AND APPROVED'
+    : award.approvalStatus === 'SIGNED_APPROVAL_UPLOADED'
+      ? 'APPROVAL RETURNED'
+      : award.approvalStatus === 'APPROVAL_FORM_CREATED'
+        ? 'CHECKED'
+        : '';
+  const rejectionReason = award.rejectionReason?.trim() || '';
+
+  const summarySheet = workbook.addWorksheet('Tender Approval');
+  summarySheet.columns = [
+    { header: 'A', key: 'a', width: 22 },
+    { header: 'B', key: 'b', width: 18 },
+    { header: 'C', key: 'c', width: 18 },
+    { header: 'D', key: 'd', width: 22 },
+    { header: 'E', key: 'e', width: 18 },
+    { header: 'F', key: 'f', width: 18 },
+  ];
+  summarySheet.views = [{ state: 'frozen', ySplit: 6 }];
+  summarySheet.properties.defaultRowHeight = 24;
+  summarySheet.pageSetup = {
+    paperSize: 9,
+    orientation: 'landscape',
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 1,
+    margins: { left: 0.35, right: 0.35, top: 0.5, bottom: 0.5, header: 0.2, footer: 0.2 },
+  };
+
+  summarySheet.mergeCells('A1:C1');
+  summarySheet.getCell('A1').value = 'Tender Approval Form';
+  summarySheet.getCell('A1').font = { bold: true, size: 20, color: { argb: 'FF0F172A' } };
+  summarySheet.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+  summarySheet.getCell('A1').alignment = { vertical: 'middle', horizontal: 'left' };
+
+  summarySheet.mergeCells('A2:C2');
+  summarySheet.getCell('A2').value = 'Controlled record for tender award, commercial approval, and live bill sign-off.';
+  summarySheet.getCell('A2').font = { size: 10, color: { argb: 'FF64748B' } };
+  summarySheet.getCell('A2').alignment = { vertical: 'middle', horizontal: 'left' };
+  if (watermarkLabel) {
+    summarySheet.mergeCells('D1:F2');
+    summarySheet.getCell('D1').value = watermarkLabel;
+    summarySheet.getCell('D1').font = { bold: true, size: 20, color: { argb: award.approvalStatus === 'REJECTED' ? '55DC2626' : '559CA3AF' } };
+    summarySheet.getCell('D1').alignment = { horizontal: 'center', vertical: 'middle', textRotation: 15 };
+  }
+
+  summarySheet.mergeCells('A4:C4');
+  summarySheet.getCell('A4').value = 'Tender and project details';
+  summarySheet.getCell('A4').font = { bold: true, color: { argb: 'FF0F172A' } };
+  summarySheet.getCell('A4').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+
+  summarySheet.mergeCells('D4:F4');
+  summarySheet.getCell('D4').value = 'Commercial summary';
+  summarySheet.getCell('D4').font = { bold: true, color: { argb: 'FF0F172A' } };
+  summarySheet.getCell('D4').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+
+  const leftRows: Array<[string, string | number]> = [
+    ['Project', project.name],
+    ['Trade package', trade.name],
+    ['Chosen contractor', award.contractorName],
+    ['Budget value', budgetValue > 0 ? budgetValue : 'Not recorded'],
+    ['Difference to budget', budgetValue > 0 ? budgetVariance : 'Budget not recorded'],
+    ['Difference to budget (%)', budgetValue > 0 ? budgetVariancePct : 'Budget not recorded'],
+  ];
+  const rightRows: Array<[string, string | number]> = [
+    ['Decision', award.approvalStatus === 'REJECTED' ? 'Refused' : award.approvalStatus === 'APPROVED' ? 'Approved' : 'In review'],
+    ['Winner selected', new Date(award.selectedAt).toLocaleString()],
+    ['Tender due date', project.tenderTradeStatus?.[trade.id]?.dueDate || 'Not recorded'],
+    ['Response state', project.tenderTradeStatus?.[trade.id]?.responseState || 'Not recorded'],
+    ['Approval form created', award.approvalFormCreatedAt ? new Date(award.approvalFormCreatedAt).toLocaleString() : 'Not yet created'],
+    ['Signed approval file', award.signedApproval?.fileName || 'Not uploaded'],
+    ['Decision date', award.approvalStatus === 'REJECTED'
+      ? (award.rejectedAt ? new Date(award.rejectedAt).toLocaleDateString() : 'Not recorded')
+      : (award.approvedAt ? new Date(award.approvedAt).toLocaleDateString() : 'Not recorded')],
+  ];
+
+  leftRows.forEach(([field, value], index) => {
+    const rowNumber = 5 + index;
+    summarySheet.getCell(`A${rowNumber}`).value = field;
+    summarySheet.mergeCells(`B${rowNumber}:C${rowNumber}`);
+    summarySheet.getCell(`B${rowNumber}`).value = value;
+    summarySheet.getCell(`D${rowNumber}`).value = rightRows[index][0];
+    summarySheet.mergeCells(`E${rowNumber}:F${rowNumber}`);
+    summarySheet.getCell(`E${rowNumber}`).value = rightRows[index][1];
+  });
+
+  for (let rowNumber = 5; rowNumber <= 10; rowNumber += 1) {
+    ['A', 'D'].forEach((column) => {
+      const cell = summarySheet.getCell(`${column}${rowNumber}`);
+      cell.font = { bold: true, color: { argb: 'FF334155' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      };
+      if (column === 'D') {
+        cell.border.right = { style: 'thin', color: { argb: 'FFE2E8F0' } };
+      }
+    });
+    ['B', 'E'].forEach((column) => {
+      const cell = summarySheet.getCell(`${column}${rowNumber}`);
+      cell.alignment = {
+        vertical: 'middle',
+        wrapText: true,
+        horizontal: column === 'B' && rowNumber >= 8 ? 'center' : 'left',
+      };
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
+    });
+    ['C', 'F'].forEach((column) => {
+      const cell = summarySheet.getCell(`${column}${rowNumber}`);
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
+    });
+  }
+  summarySheet.getCell('B8').numFmt = '"£"#,##0.00';
+  if (budgetValue > 0) {
+    summarySheet.getCell('B9').numFmt = '"£"#,##0.00';
+    summarySheet.getCell('B10').numFmt = '0.00%';
+  }
+
+  summarySheet.mergeCells('A12:F12');
+  summarySheet.getCell('A12').value = 'Commercial rationale';
+  summarySheet.getCell('A12').font = { bold: true, color: { argb: 'FF0F172A' } };
+  summarySheet.getCell('A12').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+  summarySheet.mergeCells('A13:F16');
+  summarySheet.getCell('A13').value = winnerRationale;
+  summarySheet.getCell('A13').alignment = { wrapText: true, vertical: 'top' };
+  summarySheet.getCell('A13').border = {
+    top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+  };
+
+  const decisionStartRow = 18;
+  const approvedOption = award.approvalStatus === 'APPROVED' ? '[X] Approved' : '[ ] Approved';
+  const refusedOption = award.approvalStatus === 'REJECTED' ? '[X] Refused' : '[ ] Refused';
+  summarySheet.mergeCells(`A${decisionStartRow}:F${decisionStartRow}`);
+  summarySheet.getCell(`A${decisionStartRow}`).value = 'Decision';
+  summarySheet.getCell(`A${decisionStartRow}`).font = { bold: true, color: { argb: 'FF0F172A' } };
+  summarySheet.getCell(`A${decisionStartRow}`).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+  summarySheet.mergeCells(`A${decisionStartRow + 1}:C${decisionStartRow + 1}`);
+  summarySheet.mergeCells(`D${decisionStartRow + 1}:F${decisionStartRow + 1}`);
+  summarySheet.getCell(`A${decisionStartRow + 1}`).value = approvedOption;
+  summarySheet.getCell(`D${decisionStartRow + 1}`).value = refusedOption;
+  summarySheet.getCell(`A${decisionStartRow + 1}`).alignment = { horizontal: 'center', vertical: 'middle' };
+  summarySheet.getCell(`D${decisionStartRow + 1}`).alignment = { horizontal: 'center', vertical: 'middle' };
+  summarySheet.getCell(`A${decisionStartRow + 1}`).font = { bold: true, color: { argb: award.approvalStatus === 'APPROVED' ? 'FF166534' : 'FF475569' } };
+  summarySheet.getCell(`D${decisionStartRow + 1}`).font = { bold: true, color: { argb: award.approvalStatus === 'REJECTED' ? 'FFB91C1C' : 'FF475569' } };
+  ['A', 'D'].forEach((column) => {
+    const cell = summarySheet.getCell(`${column}${decisionStartRow + 1}`);
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: column === 'A' && award.approvalStatus === 'APPROVED' ? 'FFDCFCE7' : column === 'D' && award.approvalStatus === 'REJECTED' ? 'FFFEE2E2' : 'FFFFFFFF' },
+    };
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    };
+  });
+
+  if (rejectionReason || award.approvalStatus === 'REJECTED') {
+    summarySheet.mergeCells(`A${decisionStartRow + 3}:F${decisionStartRow + 3}`);
+    summarySheet.getCell(`A${decisionStartRow + 3}`).value = 'Refusal comments';
+    summarySheet.getCell(`A${decisionStartRow + 3}`).font = { bold: true, color: { argb: 'FF7F1D1D' } };
+    summarySheet.getCell(`A${decisionStartRow + 3}`).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+    summarySheet.mergeCells(`A${decisionStartRow + 4}:F${decisionStartRow + 6}`);
+    summarySheet.getCell(`A${decisionStartRow + 4}`).value = rejectionReason || 'No refusal comments recorded.';
+    summarySheet.getCell(`A${decisionStartRow + 4}`).alignment = { wrapText: true, vertical: 'top', horizontal: 'left' };
+    summarySheet.getCell(`A${decisionStartRow + 4}`).border = {
+      top: { style: 'thin', color: { argb: 'FFFCA5A5' } },
+      bottom: { style: 'thin', color: { argb: 'FFFCA5A5' } },
+      left: { style: 'thin', color: { argb: 'FFFCA5A5' } },
+      right: { style: 'thin', color: { argb: 'FFFCA5A5' } },
+    };
+  }
+
+  const signOffStartRow = award.approvalStatus === 'REJECTED' || rejectionReason ? 25 : 21;
+  summarySheet.mergeCells(`A${signOffStartRow}:F${signOffStartRow}`);
+  summarySheet.getCell(`A${signOffStartRow}`).value = 'Approval sign-off';
+  summarySheet.getCell(`A${signOffStartRow}`).font = { bold: true, color: { argb: 'FF0F172A' } };
+  summarySheet.getCell(`A${signOffStartRow}`).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+
+  const signOffRows = [
+    ['Signature', award.signedApproval?.fileName || '', 'Name', award.approvalStatus === 'REJECTED' ? (award.rejectedBy || '') : (award.approvedBy || '')],
+    ['Date', award.approvalStatus === 'REJECTED'
+      ? (award.rejectedAt ? new Date(award.rejectedAt).toLocaleDateString() : '')
+      : (award.approvedAt ? new Date(award.approvedAt).toLocaleDateString() : ''), '', ''],
+  ];
+  signOffRows.forEach((row, index) => {
+    const rowNumber = signOffStartRow + 1 + index;
+    summarySheet.getCell(`A${rowNumber}`).value = row[0];
+    summarySheet.mergeCells(`B${rowNumber}:C${rowNumber}`);
+    summarySheet.getCell(`B${rowNumber}`).value = row[1];
+    summarySheet.getCell(`D${rowNumber}`).value = row[2];
+    summarySheet.mergeCells(`E${rowNumber}:F${rowNumber}`);
+    summarySheet.getCell(`E${rowNumber}`).value = row[3];
+    ['A', 'D'].forEach((column) => {
+      summarySheet.getCell(`${column}${rowNumber}`).font = { bold: true, color: { argb: 'FF334155' } };
+    });
+    ['B', 'E'].forEach((column) => {
+      const cell = summarySheet.getCell(`${column}${rowNumber}`);
+      cell.border = { bottom: { style: 'thin', color: { argb: 'FF94A3B8' } } };
+      cell.alignment = { vertical: 'middle', horizontal: 'left' };
+    });
+    summarySheet.getRow(rowNumber).height = rowNumber === signOffStartRow + 1 ? 30 : 28;
+  });
+  const comparisonTitleRow = signOffStartRow + 4;
+  summarySheet.mergeCells(`A${comparisonTitleRow}:F${comparisonTitleRow}`);
+  summarySheet.getCell(`A${comparisonTitleRow}`).value = 'Tender comparison summary';
+  summarySheet.getCell(`A${comparisonTitleRow}`).font = { bold: true, color: { argb: 'FF0F172A' } };
+  summarySheet.getCell(`A${comparisonTitleRow}`).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+
+  const comparisonHeaderRow = comparisonTitleRow + 1;
+  const comparisonHeaders = ['Rank', 'Contractor', 'Tender total (£)', 'Priced items', 'Variance (£)', 'Variance (%)'];
+  comparisonHeaders.forEach((header, index) => {
+    const cell = summarySheet.getCell(comparisonHeaderRow, index + 1);
+    cell.value = header;
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+    cell.alignment = { horizontal: index === 1 ? 'left' : 'center', vertical: 'middle' };
+  });
+
+  analysis.forEach((entry, index) => {
+    const rowNumber = comparisonHeaderRow + 1 + index;
+    summarySheet.getCell(`A${rowNumber}`).value = index + 1;
+    summarySheet.getCell(`B${rowNumber}`).value = entry.contractorName;
+    summarySheet.getCell(`C${rowNumber}`).value = entry.total;
+    summarySheet.getCell(`D${rowNumber}`).value = entry.pricedItems;
+    summarySheet.getCell(`E${rowNumber}`).value = entry.total - lowestTotal;
+    summarySheet.getCell(`F${rowNumber}`).value = lowestTotal > 0 ? (entry.total - lowestTotal) / lowestTotal : 0;
+    summarySheet.getCell(`C${rowNumber}`).numFmt = '"£"#,##0.00';
+    summarySheet.getCell(`E${rowNumber}`).numFmt = '"£"#,##0.00';
+    summarySheet.getCell(`F${rowNumber}`).numFmt = '0.00%';
+    ['A', 'B', 'C', 'D', 'E', 'F'].forEach((column) => {
+      const cell = summarySheet.getCell(`${column}${rowNumber}`);
+      cell.border = { bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } } };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal:
+          column === 'B'
+            ? 'left'
+            : column === 'A' || column === 'C' || column === 'D'
+              ? 'center'
+              : 'right',
+      };
+    });
+    if (entry.contractorId === award.contractorId) {
+      ['A', 'B', 'C', 'D', 'E', 'F'].forEach((column) => {
+        const cell = summarySheet.getCell(`${column}${rowNumber}`);
+        cell.font = { bold: true, color: { argb: 'FF0F172A' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0F2FE' } };
+      });
+    }
+  });
+
+  for (let row = 1; row <= comparisonHeaderRow + analysis.length + 2; row += 1) {
+    if (row === 3) {
+      summarySheet.getRow(row).height = 8;
+      continue;
+    }
+    summarySheet.getRow(row).height = summarySheet.getRow(row).height || 22;
+  }
+
+  const fileName = `Tender-Approval-${project.name.replace(/\s+/g, '_')}-${trade.name.replace(/\s+/g, '_')}.xlsx`;
+  await downloadExcelWorkbook(workbook, fileName);
+  return fileName;
 };
 
 /** Blank tender document: one worksheet with bill/section structure and PRICED items (ref, description, unit, qty only; rate/total empty for contractors to fill). */
@@ -727,6 +1238,7 @@ export const exportBlankTenderTemplate = async (project: Project, trade: TradePa
   const printHeader = (item: BoQItem, s: ExcelJS.Worksheet) => {
     const rowData = { ref: '', desc: item.description, unit: '', qty: '' as number | '' };
     const row = s.addRow(rowData);
+    setDescriptionCellValue(row.getCell('desc'), item.description);
     if (item.type === 'GENERAL_HEADING') row.font = { bold: true, underline: true };
     else if (item.type === 'MAJOR_HEADING') row.font = { bold: true };
     else if (item.type === 'COMMENT') row.font = { italic: true, color: { argb: 'FF64748B' } };
@@ -743,7 +1255,7 @@ export const exportBlankTenderTemplate = async (project: Project, trade: TradePa
         } else if (item.type === 'PRICED' && item.tradePackageId === trade.id) {
           pendingHeaders.forEach((h) => printHeader(h, sheet));
           pendingHeaders = [];
-          sheet.addRow({
+          const row = sheet.addRow({
             ref: item.reference,
             desc: item.description,
             unit: item.unit,
@@ -751,21 +1263,14 @@ export const exportBlankTenderTemplate = async (project: Project, trade: TradePa
             rate: '',
             total: '',
           });
-          const r = sheet.lastRow;
-          if (r) r.getCell('qty').numFmt = '#,##0.000';
+          setDescriptionCellValue(row.getCell('desc'), item.description);
+          row.getCell('qty').numFmt = QUANTITY_NUM_FMT;
         }
       });
     });
   });
 
-  const buffer = await workbook.xlsx.writeBuffer();
-  const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-  const url = window.URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = `Tender-Blank-${trade.name.replace(/\s+/g, '_')}.xlsx`;
-  anchor.click();
-  window.URL.revokeObjectURL(url);
+  await downloadExcelWorkbook(workbook, `Tender-Blank-${trade.name.replace(/\s+/g, '_')}.xlsx`);
 };
 
 /** One Excel with one sheet per contractor: same structure, ref/description/unit/qty only (blank rate/total for each contractor to fill). */
@@ -781,14 +1286,7 @@ export const exportTenderSheetsTemplate = async (project: Project, trade: TradeP
     const fallbackSheet = workbook.addWorksheet('Instructions');
     fallbackSheet.addRow(['No contractors in this trade.']).font = { bold: true };
     fallbackSheet.addRow(['Add contractors to the trade, then export again to get one sheet per contractor.']);
-    const buffer = await workbook.xlsx.writeBuffer();
-    const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-    const url = window.URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `Tender-Sheets-${trade.name.replace(/\s+/g, '_')}.xlsx`;
-    anchor.click();
-    window.URL.revokeObjectURL(url);
+    await downloadExcelWorkbook(workbook, `Tender-Sheets-${trade.name.replace(/\s+/g, '_')}.xlsx`);
     return;
   }
 
@@ -811,6 +1309,7 @@ export const exportTenderSheetsTemplate = async (project: Project, trade: TradeP
   const printHeader = (item: BoQItem, s: ExcelJS.Worksheet) => {
     const rowData = { ref: '', desc: item.description, unit: '', qty: '' as number | '' };
     const row = s.addRow(rowData);
+    setDescriptionCellValue(row.getCell('desc'), item.description);
     if (item.type === 'GENERAL_HEADING') row.font = { bold: true, underline: true };
     else if (item.type === 'MAJOR_HEADING') row.font = { bold: true };
     else if (item.type === 'COMMENT') row.font = { italic: true, color: { argb: 'FF64748B' } };
@@ -837,20 +1336,14 @@ export const exportTenderSheetsTemplate = async (project: Project, trade: TradeP
           };
           Object.values(contractorSheets).forEach((s) => {
             const row = s.addRow(rowData);
-            row.getCell('qty').numFmt = '#,##0.000';
+            setDescriptionCellValue(row.getCell('desc'), item.description);
+            row.getCell('qty').numFmt = QUANTITY_NUM_FMT;
           });
         }
       });
     });
   });
 
-  const buffer = await workbook.xlsx.writeBuffer();
-  const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-  const url = window.URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = `Tender-Sheets-${trade.name.replace(/\s+/g, '_')}.xlsx`;
-  anchor.click();
-  window.URL.revokeObjectURL(url);
+  await downloadExcelWorkbook(workbook, `Tender-Sheets-${trade.name.replace(/\s+/g, '_')}.xlsx`);
 };
 

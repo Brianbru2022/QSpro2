@@ -1,5 +1,5 @@
 import React, { Suspense, useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import type { BoQItem, ItemType, DimensionRow, AISuggestion, EditorConfig } from './types';
+import type { BoQItem, ItemType, DimensionRow, AISuggestion, EditorConfig, HelpContextId } from './types';
 import { useProjectData } from './hooks/useProjectData';
 import { useToast } from './contexts/ToastContext';
 import { useAiAssistant } from './hooks/useAiAssistant';
@@ -8,6 +8,8 @@ import { AppContext } from './contexts/AppContext';
 import { getGeminiConfigStatus, GEMINI_KEY_MESSAGE } from './services/geminiService';
 import { getPreferredBillId } from './utils/projectSelection';
 import { loadPersistedSessionState, persistSessionState, type PersistedSessionState } from './utils/appPersistence';
+import { getHelpArticle } from './utils/helpContent';
+import { HelpWalkthroughOverlay } from './components/Help/HelpWalkthroughOverlay';
 
 const NoProjectView = React.lazy(() =>
   import('./components/Layout/NoProjectView').then((module) => ({ default: module.NoProjectView }))
@@ -44,6 +46,10 @@ export const App: React.FC = () => {
   const [isExporting, setIsExporting] = useState(false);
   const [isVersionHistoryOpen, setIsVersionHistoryOpen] = useState(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
+  const [helpContextId, setHelpContextId] = useState<HelpContextId>('HOME');
+  const [isHelpOpen, setIsHelpOpen] = useState(false);
+  const [walkthroughContextId, setWalkthroughContextId] = useState<HelpContextId | null>(null);
+  const [walkthroughStepIndex, setWalkthroughStepIndex] = useState(0);
 
   const [aiSuggestions, setAiSuggestions] = useState<AISuggestion[]>([]);
 
@@ -135,6 +141,44 @@ export const App: React.FC = () => {
     if (!saveError) return;
     showToast({ type: 'error', message: `Autosave issue: ${saveError}` });
   }, [saveError, showToast]);
+
+  const openHelp = useCallback((contextId?: HelpContextId) => {
+    if (contextId) setHelpContextId(contextId);
+    setIsHelpOpen(true);
+  }, []);
+
+  const closeHelp = useCallback(() => {
+    setIsHelpOpen(false);
+  }, []);
+
+  const closeWalkthrough = useCallback(() => {
+    setWalkthroughContextId(null);
+    setWalkthroughStepIndex(0);
+  }, []);
+
+  const startWalkthrough = useCallback((contextId?: HelpContextId, stepId?: string) => {
+    const nextContext = contextId || helpContextId;
+    const steps = getHelpArticle(nextContext).walkthroughSteps || [];
+    const initialIndex = stepId ? Math.max(0, steps.findIndex((step) => step.id === stepId)) : 0;
+    setHelpContextId(nextContext);
+    setIsHelpOpen(false);
+    setWalkthroughContextId(nextContext);
+    setWalkthroughStepIndex(initialIndex >= 0 ? initialIndex : 0);
+  }, [helpContextId]);
+
+  const nextWalkthroughStep = useCallback(() => {
+    if (!walkthroughContextId) return;
+    const steps = getHelpArticle(walkthroughContextId).walkthroughSteps || [];
+    if (walkthroughStepIndex >= steps.length - 1) {
+      closeWalkthrough();
+      return;
+    }
+    setWalkthroughStepIndex((current) => current + 1);
+  }, [closeWalkthrough, walkthroughContextId, walkthroughStepIndex]);
+
+  const previousWalkthroughStep = useCallback(() => {
+    setWalkthroughStepIndex((current) => Math.max(0, current - 1));
+  }, []);
 
   useEffect(() => {
     if (!isHydrated || sessionStateLoaded) return;
@@ -414,6 +458,17 @@ export const App: React.FC = () => {
       isGeminiConfigured,
       geminiConfigSource,
       refreshGeminiConfiguration,
+      helpContextId,
+      setHelpContextId,
+      isHelpOpen,
+      openHelp,
+      closeHelp,
+      walkthroughContextId,
+      walkthroughStepIndex,
+      startWalkthrough,
+      nextWalkthroughStep,
+      previousWalkthroughStep,
+      closeWalkthrough,
       promptConfig,
       actions,
     }),
@@ -453,6 +508,16 @@ export const App: React.FC = () => {
       isGeminiConfigured,
       geminiConfigSource,
       refreshGeminiConfiguration,
+      helpContextId,
+      isHelpOpen,
+      openHelp,
+      closeHelp,
+      walkthroughContextId,
+      walkthroughStepIndex,
+      startWalkthrough,
+      nextWalkthroughStep,
+      previousWalkthroughStep,
+      closeWalkthrough,
       promptConfig,
       actions,
     ]
@@ -543,6 +608,15 @@ export const App: React.FC = () => {
         />
         <AiLoadingOverlay visible={isAiLoading} />
       </Suspense>
+      {walkthroughContextId && (
+        <HelpWalkthroughOverlay
+          steps={getHelpArticle(walkthroughContextId).walkthroughSteps || []}
+          stepIndex={walkthroughStepIndex}
+          onPrevious={previousWalkthroughStep}
+          onNext={nextWalkthroughStep}
+          onClose={closeWalkthrough}
+        />
+      )}
     </AppContext.Provider>
   );
 };

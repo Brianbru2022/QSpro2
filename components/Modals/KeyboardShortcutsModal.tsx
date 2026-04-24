@@ -1,6 +1,9 @@
 import React, { useEffect } from 'react';
 import { Command, Keyboard, Sparkles, X } from 'lucide-react';
 import { useModalFocus } from '../../hooks/useModalFocus';
+import { useHelpContext } from '../../hooks/useHelpContext';
+import { useAppContextOptional } from '../../contexts/AppContext';
+import { HelpButton } from '../Help/HelpButton';
 
 const SHORTCUT_GROUPS = [
   {
@@ -33,6 +36,8 @@ const SHORTCUT_GROUPS = [
 ];
 
 export function KeyboardShortcutsModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
+  const app = useAppContextOptional();
+  useHelpContext('KEYBOARD_SHORTCUTS', isOpen);
   const { contentRef, contentProps } = useModalFocus(isOpen, onClose);
 
   useEffect(() => {
@@ -55,6 +60,7 @@ export function KeyboardShortcutsModal({ isOpen, onClose }: { isOpen: boolean; o
         ref={contentRef}
         {...contentProps}
         aria-labelledby="shortcuts-modal-title"
+        data-help-id="help-keyboard-shortcuts"
         className="workspace-shell w-full max-w-lg overflow-hidden"
         onClick={e => e.stopPropagation()}
       >
@@ -72,15 +78,18 @@ export function KeyboardShortcutsModal({ isOpen, onClose }: { isOpen: boolean; o
                 Use these shortcuts to move faster through project creation, editing, and command search.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="workspace-secondary-btn px-3 py-2 text-xs"
-              aria-label="Close"
-            >
-              <X className="h-4 w-4" />
-              Close
-            </button>
+            <div className="flex items-center gap-2">
+              <HelpButton compact onClick={() => app?.openHelp('KEYBOARD_SHORTCUTS')} />
+              <button
+                type="button"
+                onClick={onClose}
+                className="workspace-secondary-btn px-3 py-2 text-xs"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+                Close
+              </button>
+            </div>
           </div>
         </div>
 

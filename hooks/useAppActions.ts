@@ -8,6 +8,7 @@ import { UnitType } from '../types';
 import { safeMul } from '../utils/calculations';
 import { updateBillSectionItems, updateBillItems, updateBillSectionPageItems, updateLibrarySectionItems, findLibrarySection } from '../utils/billUpdates';
 import { reindexBillReferences } from '../utils/calculations';
+import { normalizeUnit } from '../utils/formatting';
 import { getBoQSuggestions, expandItemIntervals, analyzeBoQRequest, generateAiProjectSetup } from '../services/geminiService';
 import type { EditorConfig, EditFormState } from '../types';
 import type { AIClarification, AISuggestion } from '../types';
@@ -62,9 +63,13 @@ export interface AppActions {
   openEditor: (billId: string | null, sectionId: string | null, item?: BoQItem | null, type?: ItemType, libId?: string, folderId?: string, libSectionId?: string, itemIdx?: number, pageId?: string | null) => void;
   handlePromptSubmit: (value: string, standard?: 'SMM7' | 'NRM2', aiOptions?: AiGenerationOptions, meta?: PromptSubmitMeta) => Promise<void>;
   handleSaveItem: () => void;
-  handleSaveMultipleItems: (newItems: BoQItem[]) => void;
+  handleSaveItemAndContinue: () => void;
+  handleSaveMultipleItems: (newItems: BoQItem[], continueAdding?: boolean) => void;
   handleBatchAssign: (tradeId: string) => void;
+  handleSingleItemTradeAssign: (itemId: string, tradeId: string) => void;
+  handleBillTradeAssign: (billId: string, tradeId: string) => void;
   handleSectionTradeAssign: (billId: string, sectionId: string, tradeId: string) => void;
+  handlePageTradeAssign: (billId: string, sectionId: string, pageId: string, tradeId: string) => void;
   handleDeleteItem: (sectionId: string, itemId: string, pageId?: string | null) => void;
   handleDeleteSection: (billId: string, sectionId: string) => void;
   handleMoveSection: (billId: string, sectionId: string, direction: 'UP' | 'DOWN') => void;
@@ -118,6 +123,19 @@ function mergeUniqueById<T extends { id: string }>(existing: T[], incoming: T[])
   return [...existing, ...incoming.filter((item) => !existingIds.has(item.id))];
 }
 
+function insertItemAtPosition(items: BoQItem[], newItem: BoQItem, insertAfterItemId?: string | null): BoQItem[] {
+  const nextItems = [...items];
+  if (!insertAfterItemId) {
+    return [newItem, ...nextItems];
+  }
+  const targetIndex = nextItems.findIndex((entry) => entry.id === insertAfterItemId);
+  if (targetIndex === -1) {
+    return [...nextItems, newItem];
+  }
+  nextItems.splice(targetIndex + 1, 0, newItem);
+  return nextItems;
+}
+
 function summarizeImport(subject: string, added: number, skipped: number): string {
   if (added === 0 && skipped > 0) {
     return `${subject} import skipped. ${skipped} duplicate entr${skipped === 1 ? 'y was' : 'ies were'} already in the workspace.`;
@@ -135,7 +153,7 @@ function createAiStarterItem(item: {
   quantity?: number;
   estimatedRate?: number;
 }): BoQItem {
-  const resolvedUnit = item.unit || (item.type === 'PRICED' ? UnitType.SUM : '');
+  const resolvedUnit = normalizeUnit(item.unit || (item.type === 'PRICED' ? UnitType.SUM : ''));
   const resolvedQuantity = ['PRICED', 'PROVISIONAL_SUM', 'PC_SUM'].includes(item.type)
     ? (item.quantity && item.quantity > 0 ? item.quantity : 1)
     : 0;
@@ -284,18 +302,48 @@ export function useAppActions(params: UseAppActionsParams): AppActions {
 
   const openEditor = useCallback(
     (billId: string | null, sectionId: string | null, item?: BoQItem | null, type?: ItemType, libId?: string, folderId?: string, libSectionId?: string, itemIdx?: number, pageId?: string | null) => {
-      setEditorConfig({ billId, sectionId, pageId: pageId ?? undefined, item, type, libId, folderId, libSectionId, itemIdx });
+      const activeItems = (() => {
+        if (!currentProject || !billId || libId) return [] as BoQItem[];
+        const bill = currentProject.bills.find((entry) => entry.id === billId);
+        if (!bill) return [] as BoQItem[];
+        if (sectionId === '' || !sectionId) return bill.items || [];
+        const section = bill.sections.find((entry) => entry.id === sectionId);
+        if (!section) return [] as BoQItem[];
+        if (pageId) return section.pages?.find((entry) => entry.id === pageId)?.items || [];
+        return section.items || [];
+      })();
+      const selectedScopeItemIds = [...selectedItemIds].filter((selectedId) =>
+        activeItems.some((entry) => entry.id === selectedId)
+      );
+      const defaultInsertAfterItemId = item
+        ? null
+        : selectedScopeItemIds.length === 1
+          ? selectedScopeItemIds[0]
+          : (activeItems[activeItems.length - 1]?.id ?? null);
+
+      setEditorConfig({
+        billId,
+        sectionId,
+        pageId: pageId ?? undefined,
+        item,
+        type,
+        insertAfterItemId: defaultInsertAfterItemId,
+        libId,
+        folderId,
+        libSectionId,
+        itemIdx,
+      });
       let defaultUnit = '';
-      if (item?.unit) defaultUnit = String(item.unit);
+      if (item?.unit) defaultUnit = normalizeUnit(String(item.unit));
       else if (libId && folderId && libSectionId !== undefined && itemIdx !== undefined) {
         const libItem = findLibrarySection(libraries, libId, folderId, libSectionId)?.items[itemIdx];
-        if (libItem?.unit) defaultUnit = String(libItem.unit);
+        if (libItem?.unit) defaultUnit = normalizeUnit(String(libItem.unit));
       }
       if (!defaultUnit && ['PRICED', 'PROVISIONAL_SUM', 'PC_SUM'].includes(type || item?.type || '')) defaultUnit = UnitType.NR;
       let init: EditFormState = {
         description: item?.description || '',
         unit: defaultUnit,
-        quantity: item?.quantity ?? 1,
+        quantity: item?.quantity ?? 0,
         rate: item?.rate ?? 0,
         reference: item?.reference || '',
         tradePackageId: item?.tradePackageId || '',
@@ -313,16 +361,17 @@ export function useAppActions(params: UseAppActionsParams): AppActions {
           init = {
             ...init,
             description: libItem.description,
-            unit: libItem.unit || defaultUnit,
+            unit: normalizeUnit(libItem.unit || defaultUnit),
             type: libItem.type,
             aiLocks: { description: false, rate: false, measurements: false },
           };
         }
       }
       setEditFormData(init);
-      setIsEditorOpen(!Boolean(billId && sectionId && !libId));
+      // Existing bill items use the live inspector; new items should open in the full editor so they can be saved explicitly.
+      setIsEditorOpen(!Boolean(billId && sectionId && !libId && item));
     },
-    [libraries, setEditorConfig, setEditFormData, setIsEditorOpen]
+    [currentProject, libraries, selectedItemIds, setEditorConfig, setEditFormData, setIsEditorOpen]
   );
 
   const handlePromptSubmit = useCallback(
@@ -419,6 +468,7 @@ export function useAppActions(params: UseAppActionsParams): AppActions {
                     id: generateId(),
                     name: 'Elemental estimate',
                     billType: 'STANDARD',
+                    houseTypeName: undefined,
                     houseTypeQuantity: 1,
                     sections: [{
                       id: generateId(),
@@ -432,6 +482,7 @@ export function useAppActions(params: UseAppActionsParams): AppActions {
                       id: generateId(),
                       name: bill.name,
                       billType: 'STANDARD',
+                      houseTypeName: undefined,
                       houseTypeQuantity: 1,
                       sections: bill.sections.map(createAiStarterSection),
                       items: [],
@@ -440,6 +491,7 @@ export function useAppActions(params: UseAppActionsParams): AppActions {
                       id: generateId(),
                       name: 'Elemental estimate',
                       billType: 'STANDARD',
+                      houseTypeName: undefined,
                       houseTypeQuantity: 1,
                       sections: [],
                       items: [],
@@ -456,6 +508,11 @@ export function useAppActions(params: UseAppActionsParams): AppActions {
                 ohpPercentage: 0,
                 bills: starterBills,
                 billWorkspaceLayout: 'FULL_BILL',
+                billWorkspaceMode: 'GUIDED',
+                renumberNumericBillsOnReorder: true,
+                headingDisplayStyle: 'BOLD',
+                commentDisplayStyle: 'MUTED_ITALIC',
+                billLineStyles: {},
               };
 
               const nextCostPlan = compileCostPlan(
@@ -494,7 +551,23 @@ export function useAppActions(params: UseAppActionsParams): AppActions {
             break;
           }
 
-          setProjects((prev) => [...prev, { id: nowId, name: value, client: '', location: '', reference: 'REF', updatedAt: new Date().toISOString(), measurementStandard: 'SMM7', ohpPercentage: 0, bills: [] }]);
+          setProjects((prev) => [...prev, {
+            id: nowId,
+            name: value,
+            client: '',
+            location: '',
+            reference: 'REF',
+            updatedAt: new Date().toISOString(),
+            measurementStandard: 'SMM7',
+            ohpPercentage: 0,
+            bills: [],
+              billWorkspaceLayout: 'FULL_BILL',
+              billWorkspaceMode: 'GUIDED',
+              renumberNumericBillsOnReorder: true,
+              headingDisplayStyle: 'BOLD',
+              commentDisplayStyle: 'MUTED_ITALIC',
+              billLineStyles: {},
+            }]);
           setCurrentProjectId(nowId);
           setActiveBillId(null);
           setIsEditorOpen(false);
@@ -504,7 +577,20 @@ export function useAppActions(params: UseAppActionsParams): AppActions {
           break;
         case 'ADD_BILL':
           if (currentProject) {
-            updateProject(currentProject.id, { bills: [...currentProject.bills, { id: nowId, name: value, billType: 'STANDARD', houseTypeQuantity: 1, sections: [], items: [] }] });
+            updateProject(currentProject.id, {
+              bills: [
+                ...currentProject.bills,
+                {
+                  id: nowId,
+                  name: value,
+                  billType: 'STANDARD',
+                  houseTypeName: undefined,
+                  houseTypeQuantity: 1,
+                  sections: [],
+                  items: [],
+                },
+              ],
+            });
             setActiveBillId(nowId);
           }
           break;
@@ -614,12 +700,13 @@ export function useAppActions(params: UseAppActionsParams): AppActions {
     [promptConfig, currentProject, activeBillId, updateProject, setProjects, setLibraries, setTrades, setCurrentProjectId, setActiveBillId, setIsPromptOpen, setIsEditorOpen, setEditorConfig, setIsAskingAiQuestions, setAiClarification, setIsAiLoading, setAiAnswers, resetAiWorkflowFiles, setAiClarificationPhase, setPromptConfig, handleAiHierarchyGeneration]
   );
 
-  const handleSaveItem = useCallback(() => {
-    const { billId, sectionId, pageId, item, type, libId, folderId, libSectionId, itemIdx } = editorConfig;
+  const saveEditorItem = useCallback((continueAdding = false) => {
+    const { billId, sectionId, pageId, item, type, insertAfterItemId, libId, folderId, libSectionId, itemIdx } = editorConfig;
     const newItem: BoQItem = {
       id: item?.id || generateId(),
       type: (type || item?.type || 'PRICED') as ItemType,
       ...editFormData,
+      unit: normalizeUnit(editFormData.unit),
       total: safeMul(editFormData.quantity, editFormData.rate),
     };
     if (libId && folderId && libSectionId !== undefined) {
@@ -635,22 +722,54 @@ export function useAppActions(params: UseAppActionsParams): AppActions {
       );
     } else if (currentProject && billId) {
       if (sectionId === '' || !sectionId) {
-        const updatedBills = updateBillItems(currentProject, billId, (items) => (item ? items.map((i) => (i.id === item.id ? newItem : i)) : [...items, newItem]));
+        const updatedBills = updateBillItems(currentProject, billId, (items) => (
+          item ? items.map((i) => (i.id === item.id ? newItem : i)) : insertItemAtPosition(items, newItem, insertAfterItemId)
+        ));
         updateProject(currentProject.id, { bills: updatedBills });
       } else if (pageId) {
-        const updatedBills = updateBillSectionPageItems(currentProject, billId, sectionId, pageId, (items) => (item ? items.map((i) => (i.id === item.id ? newItem : i)) : [...items, newItem]));
+        const updatedBills = updateBillSectionPageItems(currentProject, billId, sectionId, pageId, (items) => (
+          item ? items.map((i) => (i.id === item.id ? newItem : i)) : insertItemAtPosition(items, newItem, insertAfterItemId)
+        ));
         updateProject(currentProject.id, { bills: updatedBills });
       } else {
-        const updatedBills = updateBillSectionItems(currentProject, billId, sectionId, (items) => (item ? items.map((i) => (i.id === item.id ? newItem : i)) : [...items, newItem]));
+        const updatedBills = updateBillSectionItems(currentProject, billId, sectionId, (items) => (
+          item ? items.map((i) => (i.id === item.id ? newItem : i)) : insertItemAtPosition(items, newItem, insertAfterItemId)
+        ));
         updateProject(currentProject.id, { bills: updatedBills });
       }
     }
+    if (continueAdding && billId && !libId && !item) {
+      setEditorConfig((prev) => ({
+        ...prev,
+        item: undefined,
+        type: (type || 'PRICED') as ItemType,
+        insertAfterItemId: newItem.id,
+      }));
+      setEditFormData((prev) => ({
+        ...prev,
+        description: '',
+        unit: normalizeUnit(prev.unit),
+        rate: 0,
+        reference: '',
+        quantity: 0,
+        dimensionRows: [],
+      }));
+      return;
+    }
     setIsEditorOpen(false);
     if (billId && !editorConfig.libId) setEditorConfig({ billId: '', sectionId: '', pageId: undefined });
-  }, [editorConfig, editFormData, currentProject, setLibraries, updateProject, setIsEditorOpen, setEditorConfig]);
+  }, [editorConfig, editFormData, currentProject, setLibraries, updateProject, setIsEditorOpen, setEditorConfig, setEditFormData]);
+
+  const handleSaveItem = useCallback(() => {
+    saveEditorItem(false);
+  }, [saveEditorItem]);
+
+  const handleSaveItemAndContinue = useCallback(() => {
+    saveEditorItem(true);
+  }, [saveEditorItem]);
 
   const handleSaveMultipleItems = useCallback(
-    (newItems: BoQItem[]) => {
+    (newItems: BoQItem[], continueAdding = false) => {
       const { billId, sectionId, pageId, item, libId, folderId, libSectionId, itemIdx } = editorConfig;
       if (libId && folderId && libSectionId !== undefined) {
         setLibraries((prev) =>
@@ -685,6 +804,23 @@ export function useAppActions(params: UseAppActionsParams): AppActions {
           const updatedBills = updateBillSectionItems(currentProject, billId, sectionId, doUpdate);
           updateProject(currentProject.id, { bills: updatedBills });
         }
+      }
+      if (continueAdding && billId && !libId && !item) {
+        const lastItem = newItems[newItems.length - 1];
+        setEditorConfig((prev) => ({
+          ...prev,
+          item: undefined,
+          type: (prev.type || 'PRICED') as ItemType,
+          insertAfterItemId: lastItem?.id ?? prev.insertAfterItemId ?? null,
+        }));
+        setEditFormData((prev) => ({
+          ...prev,
+          description: '',
+          rate: 0,
+          quantity: 0,
+          dimensionRows: [],
+        }));
+        return;
       }
       setIsEditorOpen(false);
     },
@@ -729,6 +865,112 @@ export function useAppActions(params: UseAppActionsParams): AppActions {
       setSelectedItemIds(new Set());
     },
     [currentProject, activeBillId, selectedItemIds, updateProject, setSelectedItemIds]
+  );
+
+  const handleSingleItemTradeAssign = useCallback(
+    (itemId: string, tradeId: string) => {
+      if (!currentProject || !activeBillId) return;
+      updateProject(currentProject.id, {
+        bills: currentProject.bills.map((b) => {
+          if (b.id !== activeBillId) return b;
+          if ((b.sections || []).length === 0) {
+            return {
+              ...b,
+              items: (b.items || []).map((i) => (i.id === itemId ? { ...i, tradePackageId: tradeId } : i)),
+            };
+          }
+          return {
+            ...b,
+            sections: b.sections.map((s) => {
+              if (s.pages && s.pages.length > 0) {
+                return {
+                  ...s,
+                  pages: s.pages.map((p) => ({
+                    ...p,
+                    items: (p.items || []).map((i) => (i.id === itemId ? { ...i, tradePackageId: tradeId } : i)),
+                  })),
+                };
+              }
+              return {
+                ...s,
+                items: s.items.map((i) => (i.id === itemId ? { ...i, tradePackageId: tradeId } : i)),
+              };
+            }),
+          };
+        }),
+      });
+    },
+    [currentProject, activeBillId, updateProject]
+  );
+
+  const handleBillTradeAssign = useCallback(
+    async (billId: string, tradeId: string) => {
+      if (!currentProject) return;
+      const bill = currentProject.bills.find((entry) => entry.id === billId);
+      if (!bill) return;
+
+      const billItems = bill.sections.length === 0
+        ? (bill.items || [])
+        : bill.sections.flatMap((section) => (
+            section.pages?.length
+              ? section.pages.flatMap((page) => page.items || [])
+              : section.items
+          ));
+      const pricedCount = billItems.filter((item) => ['PRICED', 'PROVISIONAL_SUM', 'PC_SUM'].includes(item.type)).length;
+      const ok = await askConfirm({
+        title: 'Assign trade to bill',
+        message: pricedCount > 0
+          ? `Assign this trade package to all ${pricedCount} priced item${pricedCount === 1 ? '' : 's'} in "${bill.name}"? Existing trade assignments in that bill will be replaced.`
+          : `Assign this trade package to "${bill.name}"?`,
+        confirmLabel: 'Assign',
+        cancelLabel: 'Cancel',
+        variant: 'default',
+      });
+      if (!ok) return;
+
+      updateProject(currentProject.id, {
+        bills: currentProject.bills.map((entry) => {
+          if (entry.id !== billId) return entry;
+          if ((entry.sections || []).length === 0) {
+            return {
+              ...entry,
+              items: (entry.items || []).map((item) => (
+                ['PRICED', 'PROVISIONAL_SUM', 'PC_SUM'].includes(item.type)
+                  ? { ...item, tradePackageId: tradeId }
+                  : item
+              )),
+            };
+          }
+          return {
+            ...entry,
+            sections: entry.sections.map((section) => {
+              if (section.pages?.length) {
+                return {
+                  ...section,
+                  pages: section.pages.map((page) => ({
+                    ...page,
+                    items: (page.items || []).map((item) => (
+                      ['PRICED', 'PROVISIONAL_SUM', 'PC_SUM'].includes(item.type)
+                        ? { ...item, tradePackageId: tradeId }
+                        : item
+                    )),
+                  })),
+                };
+              }
+              return {
+                ...section,
+                items: section.items.map((item) => (
+                  ['PRICED', 'PROVISIONAL_SUM', 'PC_SUM'].includes(item.type)
+                    ? { ...item, tradePackageId: tradeId }
+                    : item
+                )),
+              };
+            }),
+          };
+        }),
+      });
+    },
+    [askConfirm, currentProject, updateProject]
   );
 
   const handleSectionTradeAssign = useCallback(
@@ -776,6 +1018,54 @@ export function useAppActions(params: UseAppActionsParams): AppActions {
       }
     },
     [currentProject, updateProject, askConfirm]
+  );
+
+  const handlePageTradeAssign = useCallback(
+    async (billId: string, sectionId: string, pageId: string, tradeId: string) => {
+      if (!currentProject) return;
+      const bill = currentProject.bills.find((entry) => entry.id === billId);
+      const section = bill?.sections.find((entry) => entry.id === sectionId);
+      const page = section?.pages?.find((entry) => entry.id === pageId);
+      const pricedCount = (page?.items || []).filter((item) => ['PRICED', 'PROVISIONAL_SUM', 'PC_SUM'].includes(item.type)).length;
+      const ok = await askConfirm({
+        title: 'Assign trade to page',
+        message: pricedCount > 0
+          ? `Assign this trade package to all ${pricedCount} priced item${pricedCount === 1 ? '' : 's'} on "${page?.name || 'this page'}"? Existing trade assignments on that page will be replaced.`
+          : `Assign this trade package to "${page?.name || 'this page'}"?`,
+        confirmLabel: 'Assign',
+        cancelLabel: 'Cancel',
+        variant: 'default',
+      });
+      if (!ok) return;
+
+      updateProject(currentProject.id, {
+        bills: currentProject.bills.map((entry) => {
+          if (entry.id !== billId) return entry;
+          return {
+            ...entry,
+            sections: entry.sections.map((sectionEntry) => {
+              if (sectionEntry.id !== sectionId) return sectionEntry;
+              return {
+                ...sectionEntry,
+                pages: (sectionEntry.pages || []).map((pageEntry) => (
+                  pageEntry.id !== pageId
+                    ? pageEntry
+                    : {
+                        ...pageEntry,
+                        items: (pageEntry.items || []).map((item) => (
+                          ['PRICED', 'PROVISIONAL_SUM', 'PC_SUM'].includes(item.type)
+                            ? { ...item, tradePackageId: tradeId }
+                            : item
+                        )),
+                      }
+                )),
+              };
+            }),
+          };
+        }),
+      });
+    },
+    [askConfirm, currentProject, updateProject]
   );
 
   const handleDeleteItem = useCallback(
@@ -1250,9 +1540,13 @@ export function useAppActions(params: UseAppActionsParams): AppActions {
     openEditor,
     handlePromptSubmit,
     handleSaveItem,
+    handleSaveItemAndContinue,
     handleSaveMultipleItems,
     handleBatchAssign,
+    handleSingleItemTradeAssign,
+    handleBillTradeAssign,
     handleSectionTradeAssign,
+    handlePageTradeAssign,
     handleDeleteItem,
     handleDeleteSection,
     handleMoveSection,

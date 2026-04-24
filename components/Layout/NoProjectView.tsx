@@ -11,6 +11,9 @@ import { useAppContext } from '../../contexts/AppContext';
 import type { Project } from '../../types';
 import { getPreferredBillId } from '../../utils/projectSelection';
 import type { PersistedSessionState } from '../../utils/appPersistence';
+import { HelpPanel } from '../Help/HelpPanel';
+import { useHelpContext } from '../../hooks/useHelpContext';
+import { getHelpArticle } from '../../utils/helpContent';
 
 const LibraryWindow = React.lazy(() =>
   import('../Library/LibraryWindow').then((module) => ({ default: module.LibraryWindow }))
@@ -29,6 +32,9 @@ const KeyboardShortcutsModal = React.lazy(() =>
 );
 const AppPreferencesModal = React.lazy(() =>
   import('../Modals/AppPreferencesModal').then((module) => ({ default: module.AppPreferencesModal }))
+);
+const VersionHistoryModal = React.lazy(() =>
+  import('../Modals/VersionHistoryModal').then((module) => ({ default: module.VersionHistoryModal }))
 );
 
 export function NoProjectView({
@@ -54,6 +60,13 @@ export function NoProjectView({
     setIsLibraryWindowOpen,
     isTradesWindowOpen,
     setIsTradesWindowOpen,
+    isVersionHistoryOpen,
+    setIsVersionHistoryOpen,
+    helpContextId,
+    isHelpOpen,
+    openHelp,
+    closeHelp,
+    startWalkthrough,
     isPromptOpen,
     setIsPromptOpen,
     isEditorOpen,
@@ -69,6 +82,7 @@ export function NoProjectView({
     actions,
   } = useAppContext();
   const [isPreferencesOpen, setIsPreferencesOpen] = React.useState(false);
+  useHelpContext('HOME');
 
   const editorContext = React.useMemo(() => {
     if (!editorConfig.libId) {
@@ -106,6 +120,14 @@ export function NoProjectView({
             isHome={true}
             appName="QS Pro"
             onNewProject={() => actions.openPrompt('CREATE_PROJECT')}
+            onOpenVersionHistory={() => setIsVersionHistoryOpen(true)}
+            onOpenHelp={() => openHelp('HOME')}
+          />
+          <HelpPanel
+            isOpen={isHelpOpen}
+            article={getHelpArticle(helpContextId)}
+            onClose={closeHelp}
+            onStartWalkthrough={(stepId) => startWalkthrough(helpContextId, stepId)}
           />
           {recoverySession && (
             <div className="border-b border-amber-200/80 bg-amber-50/90 px-6 py-3 dark:border-amber-900/60 dark:bg-amber-950/30">
@@ -221,6 +243,10 @@ export function NoProjectView({
           isOpen={isPreferencesOpen}
           onClose={() => setIsPreferencesOpen(false)}
           onOpenShortcuts={() => setIsShortcutsOpen(true)}
+        />
+        <VersionHistoryModal
+          isOpen={isVersionHistoryOpen}
+          onClose={() => setIsVersionHistoryOpen(false)}
         />
         <KeyboardShortcutsModal isOpen={isShortcutsOpen} onClose={() => setIsShortcutsOpen(false)} />
       </React.Suspense>

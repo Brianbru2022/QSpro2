@@ -61,14 +61,12 @@ export function TitleBar() {
         <span className="inline-flex items-center rounded-full border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-surface-800/80 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-600 dark:text-slate-300">
           Desktop
         </span>
-        <div className="min-w-0" data-tauri-drag-region>
-          <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 truncate" data-tauri-drag-region>
-            QS Pro
-          </div>
-          <div className="text-[11px] text-slate-400 dark:text-slate-500 truncate" data-tauri-drag-region>
-            Bill of Quantities Workspace
-          </div>
-        </div>
+        <img
+          src="/titlebar-glyph.png"
+          alt="QS Pro"
+          className="h-6 w-6 shrink-0 object-contain"
+          data-tauri-drag-region
+        />
       </div>
       {isTauri && tauriWindow && (
         <div className="flex items-center gap-1" data-tauri-drag-region={false}>

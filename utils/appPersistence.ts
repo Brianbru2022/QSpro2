@@ -229,37 +229,29 @@ async function readEntityTable<T extends PersistableEntity>(db: Database, table:
 
 async function writeEntityTable<T extends PersistableEntity>(db: Database, table: string, entities: T[]) {
   const updatedAt = new Date().toISOString();
-  await db.execute('BEGIN TRANSACTION');
-
-  try {
-    for (let index = 0; index < entities.length; index += 1) {
-      const entity = entities[index];
-      await db.execute(
-        `INSERT INTO ${table} (id, position, value, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           position = excluded.position,
-           value = excluded.value,
-           updated_at = excluded.updated_at`,
-        [entity.id, index, JSON.stringify(entity), updatedAt]
-      );
-    }
-
-    if (entities.length === 0) {
-      await db.execute(`DELETE FROM ${table}`);
-    } else {
-      const placeholders = entities.map(() => '?').join(', ');
-      await db.execute(
-        `DELETE FROM ${table} WHERE id NOT IN (${placeholders})`,
-        entities.map((entity) => entity.id)
-      );
-    }
-
-    await db.execute('COMMIT');
-  } catch (error) {
-    await db.execute('ROLLBACK');
-    throw error;
+  for (let index = 0; index < entities.length; index += 1) {
+    const entity = entities[index];
+    await db.execute(
+      `INSERT INTO ${table} (id, position, value, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         position = excluded.position,
+         value = excluded.value,
+         updated_at = excluded.updated_at`,
+      [entity.id, index, JSON.stringify(entity), updatedAt]
+    );
   }
+
+  if (entities.length === 0) {
+    await db.execute(`DELETE FROM ${table}`);
+    return;
+  }
+
+  const placeholders = entities.map(() => '?').join(', ');
+  await db.execute(
+    `DELETE FROM ${table} WHERE id NOT IN (${placeholders})`,
+    entities.map((entity) => entity.id)
+  );
 }
 
 function queueSqliteMutation<T>(operation: () => Promise<T>): Promise<T> {

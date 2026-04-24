@@ -4,6 +4,9 @@ import type { Project, ProjectSummaryMode } from '../../types';
 import { useModalFocus } from '../../hooks/useModalFocus';
 import { buildProjectSummary } from '../../utils/projectSummary';
 import { feedbackError, feedbackSuccess } from '../../utils/feedback';
+import { useHelpContext } from '../../hooks/useHelpContext';
+import { useAppContextOptional } from '../../contexts/AppContext';
+import { HelpButton } from '../Help/HelpButton';
 
 async function loadProjectSummaryExports() {
   return import('../../utils/projectSummaryExport');
@@ -21,6 +24,8 @@ function formatMoney(value: number): string {
 }
 
 export const ProjectSummaryModal: React.FC<ProjectSummaryModalProps> = ({ isOpen, project, showToast, onClose }) => {
+  const app = useAppContextOptional();
+  useHelpContext('PROJECT_SUMMARY');
   const [mode, setMode] = useState<ProjectSummaryMode>('BILLS');
   const { contentRef, contentProps } = useModalFocus(isOpen, onClose);
   const summary = useMemo(() => buildProjectSummary(project, mode), [mode, project]);
@@ -39,14 +44,9 @@ export const ProjectSummaryModal: React.FC<ProjectSummaryModalProps> = ({ isOpen
 
   const handleExportPdf = async () => {
     try {
-      const { exportProjectSummaryToPdf } = await loadProjectSummaryExports();
+      const { exportProjectSummaryToPdf, saveProjectSummaryPdf } = await loadProjectSummaryExports();
       const { blob, filename } = exportProjectSummaryToPdf(project, summary);
-      const url = window.URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = filename;
-      anchor.click();
-      window.URL.revokeObjectURL(url);
+      await saveProjectSummaryPdf(blob, filename);
       showToast({ type: 'success', message: feedbackSuccess('Project summary PDF export') });
     } catch (error) {
       showToast({ type: 'error', message: feedbackError('Project summary PDF export', error, 'Please try the export again.') });
@@ -58,6 +58,7 @@ export const ProjectSummaryModal: React.FC<ProjectSummaryModalProps> = ({ isOpen
       <div
         ref={contentRef}
         {...contentProps}
+        data-help-id="help-project-summary"
         className="workspace-shell flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden"
         onClick={(event) => event.stopPropagation()}
       >
@@ -73,10 +74,13 @@ export const ProjectSummaryModal: React.FC<ProjectSummaryModalProps> = ({ isOpen
                 House type bills are multiplied by their unit count here, so repeated plots roll up correctly in the project summary.
               </p>
             </div>
-            <button type="button" onClick={onClose} className="workspace-secondary-btn px-3 py-2 text-xs" aria-label="Close project summary">
-              <X className="h-4 w-4" />
-              Close
-            </button>
+            <div className="flex items-center gap-2">
+              <HelpButton compact onClick={() => app?.openHelp('PROJECT_SUMMARY')} />
+              <button type="button" onClick={onClose} className="workspace-secondary-btn px-3 py-2 text-xs" aria-label="Close project summary">
+                <X className="h-4 w-4" />
+                Close
+              </button>
+            </div>
           </div>
         </div>
 

@@ -4,6 +4,7 @@ import type { ItemLibrary, Project, TradePackage } from '../../types';
 import { askWorkspaceQuestion } from '../../services/geminiService';
 import { useModalFocus } from '../../hooks/useModalFocus';
 import { feedbackError } from '../../utils/feedback';
+import { useSpellcheckPreference } from '../../hooks/useSpellcheckPreference';
 
 interface AskAiModalProps {
   isOpen: boolean;
@@ -32,6 +33,7 @@ export const AskAiModal: React.FC<AskAiModalProps> = ({
   showToast,
 }) => {
   const { contentRef, contentProps } = useModalFocus(isOpen, onClose);
+  const { preference: spellcheckPreference } = useSpellcheckPreference();
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -90,6 +92,8 @@ export const AskAiModal: React.FC<AskAiModalProps> = ({
                 <textarea
                   value={question}
                   onChange={(event) => setQuestion(event.target.value)}
+                  spellCheck={spellcheckPreference.enabled}
+                  lang={spellcheckPreference.language}
                   placeholder="Ask something like: Which sections in this bill are still commercially incomplete?"
                   className="workspace-input mt-3 min-h-[120px] resize-y"
                 />

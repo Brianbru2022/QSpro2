@@ -265,6 +265,51 @@
     background: linear-gradient(180deg, rgb(226 232 240) 0%, rgb(203 213 225) 100%);
     color: rgb(15 23 42);
   }
+
+  .rich-text-content {
+    color: inherit;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .rich-text-content p,
+  .rich-text-content div {
+    margin: 0;
+  }
+
+  .rich-text-content ul,
+  .rich-text-content ol {
+    margin: 0.25rem 0 0.25rem 1rem;
+    padding: 0;
+  }
+
+  .rich-text-content li {
+    margin: 0;
+  }
+
+  .rich-text-content .rt-color-slate-900 {
+    color: rgb(15 23 42);
+  }
+
+  .rich-text-content .rt-color-blue-700 {
+    color: rgb(29 78 216);
+  }
+
+  .rich-text-content .rt-color-emerald-700 {
+    color: rgb(4 120 87);
+  }
+
+  .rich-text-content .rt-color-amber-700 {
+    color: rgb(180 83 9);
+  }
+
+  .rich-text-content .rt-color-red-700 {
+    color: rgb(185 28 28);
+  }
+
+  .rich-text-content .rt-color-violet-700 {
+    color: rgb(124 58 237);
+  }
 }
 
 @keyframes progress {

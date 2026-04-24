@@ -1,7 +1,7 @@
 {
   "name": "qs-pro-bill-of-quantities-generator",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.6",
   "description": "Professional bill of quantities, tender analysis, and cost planning workspace for QS teams.",
   "author": "QS Pro Team",
   "license": "UNLICENSED",

@@ -12,6 +12,7 @@ type TradeAssignDropdownProps = {
   selectionCount?: number;
   helperText?: string;
   onCreateTrade?: () => void;
+  triggerClassName?: string;
 };
 
 export const TradeAssignDropdown: React.FC<TradeAssignDropdownProps> = ({
@@ -21,6 +22,7 @@ export const TradeAssignDropdown: React.FC<TradeAssignDropdownProps> = ({
   selectionCount,
   helperText,
   onCreateTrade,
+  triggerClassName,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [menuStyle, setMenuStyle] = useState<{ top: number; left: number; width: number }>({
@@ -87,7 +89,7 @@ export const TradeAssignDropdown: React.FC<TradeAssignDropdownProps> = ({
         ref={triggerRef}
         type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className={triggerClass}
+        className={triggerClassName || triggerClass}
         aria-haspopup="menu"
         aria-expanded={isOpen}
         aria-controls={menuId}

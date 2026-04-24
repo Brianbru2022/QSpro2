@@ -5,6 +5,7 @@ import React, { useState, useEffect } from 'react';
 import { HelpCircle, Send, Play, X, Paperclip } from 'lucide-react';
 import type { AIClarification } from '../../types';
 import { useModalFocus } from '../../hooks/useModalFocus';
+import { useSpellcheckPreference } from '../../hooks/useSpellcheckPreference';
 
 export interface AiClarificationOverlayProps {
   visible: boolean;
@@ -36,10 +37,25 @@ export function AiClarificationOverlay({
   onSubmit,
 }: AiClarificationOverlayProps) {
   const { contentRef, contentProps } = useModalFocus(visible, onCancel);
+  const { preference: spellcheckPreference } = useSpellcheckPreference();
   const [questionAnswers, setQuestionAnswers] = useState<string[]>([]);
   const isMeasurementPhase = aiClarification?.phase === 'measurements' || measurementModeEnabled;
   const phaseNumber = isMeasurementPhase ? 2 : 1;
   const phaseLabel = isMeasurementPhase ? 'Dimensions' : 'Bill items';
+  const scopeLabel = isMeasurementPhase ? 'Current measurement phase target' : 'Current bill generation target';
+  const inputsLabel = isMeasurementPhase
+    ? 'Phase 2 drawings, the exact dimension answers below, and the generated items from phase 1.'
+    : 'The current bill/section/page request, phase 1 drawings or documents, and the answers below.';
+  const changeLabel = isMeasurementPhase
+    ? 'If you continue, AI will ask the next question or build measurements for the current target items.'
+    : 'If you continue, AI will refine scope understanding before generating bill items.';
+  const skipLabel = isMeasurementPhase
+    ? 'Finish without AI measurements'
+    : 'Generate from current answers';
+  const skipDetail = isMeasurementPhase
+    ? 'Leaves measurement take-off for manual review or later.'
+    : 'Uses what you have already given and skips more clarification.';
+  const submitLabel = isMeasurementPhase ? 'Continue with these answers' : 'Review with AI';
 
   useEffect(() => {
     if (visible && aiClarification?.questions?.length) {
@@ -104,6 +120,20 @@ export function AiClarificationOverlay({
               ? 'Measurement mode is enabled, so the AI needs drawings or dimensional assumptions before it can generate reliable quantities.'
               : 'To generate accurate bill items, the AI needs a bit more information:'}
           </p>
+          <div className="grid gap-3 md:grid-cols-3">
+            <div className="rounded-2xl border border-slate-200/80 bg-white/80 px-4 py-3 dark:border-slate-700 dark:bg-slate-800/70">
+              <div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400 dark:text-slate-500">Scope</div>
+              <div className="mt-2 text-sm font-semibold text-slate-800 dark:text-slate-100">{scopeLabel}</div>
+            </div>
+            <div className="rounded-2xl border border-slate-200/80 bg-white/80 px-4 py-3 dark:border-slate-700 dark:bg-slate-800/70">
+              <div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400 dark:text-slate-500">AI will use</div>
+              <div className="mt-2 text-xs leading-5 text-slate-600 dark:text-slate-300">{inputsLabel}</div>
+            </div>
+            <div className="rounded-2xl border border-slate-200/80 bg-white/80 px-4 py-3 dark:border-slate-700 dark:bg-slate-800/70">
+              <div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400 dark:text-slate-500">Next effect</div>
+              <div className="mt-2 text-xs leading-5 text-slate-600 dark:text-slate-300">{changeLabel}</div>
+            </div>
+          </div>
           {isMeasurementPhase && (
             <div className="rounded-2xl border border-amber-200/80 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
               Upload measurement drawings, schedules, or mark-ups if you have them. If not, answer the question below with the exact size or assumption requested.
@@ -171,6 +201,8 @@ export function AiClarificationOverlay({
               aria-label="General clarification response"
               value={aiAnswers}
               onChange={(e) => setAiAnswers(e.target.value)}
+              spellCheck={spellcheckPreference.enabled}
+              lang={spellcheckPreference.language}
               className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-600 rounded-lg p-3 text-sm min-h-[72px] outline-none focus:ring-2 focus:ring-indigo-500 text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
               placeholder={isMeasurementPhase ? 'e.g. external trench run 18m, average depth 1.2m, 600mm wide, 4 inspection pits...' : 'e.g. Concrete C35, 20mm aggregate...'}
             />
@@ -180,12 +212,17 @@ export function AiClarificationOverlay({
           <button type="button" onClick={onCancel} className="px-4 py-2.5 font-medium text-sm text-slate-500 dark:text-slate-400 hover:text-red-500">Cancel</button>
           {aiClarification.canSkip !== false && (
             <button type="button" aria-label="Continue without extra clarification" onClick={onJustGenerate} className="px-4 py-2.5 rounded-xl font-medium text-sm text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center gap-2">
-              <Play className="w-3.5 h-3.5" /> {isMeasurementPhase ? 'Skip measurements' : 'Just generate'}
+              <Play className="w-3.5 h-3.5" /> {skipLabel}
             </button>
           )}
-          <button type="button" aria-label="Submit clarification answers to the AI assistant" onClick={handleSubmit} className="flex-1 px-4 py-2.5 bg-slate-900 dark:bg-slate-800 text-white rounded-xl font-medium text-sm shadow-lg flex items-center justify-center gap-2 hover:bg-slate-800 dark:hover:bg-slate-700">
-            <Send className="w-4 h-4" /> Submit answers
-          </button>
+          <div className="flex-1">
+            <button type="button" aria-label="Submit clarification answers to the AI assistant" onClick={handleSubmit} className="w-full px-4 py-2.5 bg-slate-900 dark:bg-slate-800 text-white rounded-xl font-medium text-sm shadow-lg flex items-center justify-center gap-2 hover:bg-slate-800 dark:hover:bg-slate-700">
+              <Send className="w-4 h-4" /> {submitLabel}
+            </button>
+            <div className="mt-2 text-[11px] leading-5 text-slate-500 dark:text-slate-400">
+              {skipDetail} Nothing is final until you accept the AI result back in the working flow.
+            </div>
+          </div>
         </div>
       </div>
     </div>
